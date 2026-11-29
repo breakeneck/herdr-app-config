@@ -308,6 +308,20 @@ async function adopt(address, spaceId, tabId, folder, tabName) {
   throw new Error('doc kept changing');
 }
 
+// Close: drop the tab from the herdr-app document (the desktop does this only while it runs).
+async function dropTab(spaceId, tabId) {
+  for (let i = 0; i < 6; i++) {
+    const r = await rpc('doc.get', { name: 'herdr-app' });
+    const d = r.value && typeof r.value === 'object' ? r.value : { spaces: [] };
+    const sp = (d.spaces || []).find((s) => s.id === spaceId);
+    if (!sp || !(sp.tabs || []).some((t) => t.id === tabId)) { doc = d; scheduleRebuild(); return; }
+    sp.tabs = sp.tabs.filter((t) => t.id !== tabId);
+    try { await rpc('doc.set', { name: 'herdr-app', value: d, version: r.version }); doc = d; scheduleRebuild(); return; }
+    catch (e) { if (!/conflict/i.test(e.message)) throw e; await new Promise((ok) => setTimeout(ok, 150)); }
+  }
+  throw new Error('doc kept changing');
+}
+
 // ---------- workbench: tasks, pull requests, AI (desktop wb-tasks / wb-prs / wb-ai) ----------
 const conf = require('./lib/conf').make(CONF);
 const ai = require('./lib/ai');
@@ -572,9 +586,13 @@ async function handleApi(req, res, url) {
     const results = [];
     for (const a of addrs) {
       try { await rpc('terminal.kill', { terminal: a }); results.push({ terminal: a, ok: true }); }
-      catch (e) { results.push({ terminal: a, ok: false, error: e.message }); }
+      catch (e) { results.push({ terminal: a, ok: /no terminal/i.test(e.message), error: e.message }); } // already gone counts as closed
     }
-    const ok = results.every((r) => r.ok);
+    let ok = results.every((r) => r.ok);
+    if (ok) {
+      try { await dropTab(sp.id, tb.id); }
+      catch (e) { ok = false; results.push({ terminal: 'doc', ok: false, error: e.message }); }
+    }
     return send(res, ok ? 200 : 500, { ok, results, error: ok ? undefined : results.filter((r) => !r.ok).map((r) => r.terminal + ': ' + r.error).join('; ') });
   }
   if (p === '/api/commit') {
