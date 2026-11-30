@@ -144,12 +144,17 @@ export default class Tabs extends View {
     const item = (c, i) => {
       const agentPane = panes().find(p => p.tab === c.id && p.program?.agent);
       const program = agentPane?.program ?? panes().find(p => p.tab === c.id)?.program;
-      // A tab working on Fable: amber outline and a Fable tag, so it's clear which model the tab talks to.
+      // A tab working on Fable: a Fable tag, so it's clear which model the tab talks to.
       const fable = panes().some(p => p.tab === c.id && p.terminal && family(modelOf(p.terminal, p.app)) === "fable");
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
+      // The Fable tag says it, so the menu's " · Fable" suffix isn't repeated in the name.
+      const shown_name = fable ? name.replace(/\s*·\s*fable$/i, "") || name : name;
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
-        .border(1).border_color(fable ? mc.fable : c.active ? t.border : t.chrome).bg(c.active ? (fable ? mc.fable + "26" : t.raised) : t.chrome).text_color(c.active ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover))
+        // The active tab is the one that stands out: a white card (the terminals' background) with an
+        // accent outline, a soft shadow and bold text; the others stay flat on the bar. Fable only adds its tag.
+        .border(1).border_color(c.active ? t.accent : t.chrome).bg(c.active ? t.background : t.chrome).text_color(c.active ? t.foreground : t.muted)
+        .when(c.active, el => el.font_semibold().shadow_sm())
+        .when(!c.active, el => el.hover(s => s.bg(t.hover).text_color(t.foreground)))
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
@@ -160,8 +165,8 @@ export default class Tabs extends View {
         .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
-        .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
-        .when(fable && !/fable/i.test(name), el => el.child(div().flex_none().px(5).h(15).flex().items_center().rounded(4).bg(mc.fable).text_size(10).font_semibold().text_color("#1a1205").child("Fable")))
+        .child(div().max_w(170).truncate().child(c.zoomed ? `${shown_name} Z` : shown_name))
+        .when(fable, el => el.child(div().flex_none().px(5).h(15).flex().items_center().rounded(4).bg(mc.fable).text_size(10).font_semibold().text_color("#1a1205").child("Fable")))
         .when(c.status === "working", el => el.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/wb-tabs/icons/close.svg").size(12))));
