@@ -912,7 +912,7 @@ export default class Changes extends View {
           .child(h_flex().id("commit").h(30).flex_none().rounded(8).overflow_hidden().bg(enabled ? t.solid : t.raised)
             .child(h_flex().id("commit-run").px(14).h_full().items_center().text_size(12).text_color(enabled ? t.solid_foreground : t.dim).when(enabled, (e) => e.cursor_pointer()).when(ro, (e) => e.tooltip(roTip)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => this.commit(cx))
               .tooltip((commitAction() === "push" ? "Commit the checked files with this message, then push to the same-named branch on origin" : "Commit the checked files with this message") + (nChecked ? "" : " · nothing checked"))
-              .child(this.busy ? (this.phase ?? "Committing…") : commitAction() === "push" ? "Commit and Push" : "Commit"))
+              .child(this.busy ? (this.phase ?? "Committing…") : commitAction() === "push" ? "Commit & Push" : "Commit"))
             .child(div().id("commit-menu").w(26).h_full().flex().items_center().justify_center().border_l(1).border_color(t.border).text_color(enabled ? t.solid_foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Commit or Commit and Push").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => openOverlay({ mod: "wb-changes", kind: "popup", width: 190, height: 74, props: { commitMenu: true } })).child(svg("mods/wb-changes/icons/chevron-down.svg").size(12))))))
       .child(this.log.view(t, { open: pr.logOpen, h: this.logH, startDrag: (e) => { this.splitDrag = { kind: "log", y: e.position.y, h: this.logH }; }, toggle: () => setPrefs({ logOpen: !pr.logOpen }) }))
       .when(Boolean(ov), (e) => e.child(ov));
