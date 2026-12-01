@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, agents, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 import * as S from "./section.js";
 import { colorOf } from "./colors.js";
 
@@ -39,6 +39,17 @@ const FALLBACK = 60000;
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
+}
+
+// Every state its agents are in, not just the most urgent: blocked (red), working (yellow, pulsing) and
+// done (blue: finished while you weren't looking; it clears once the tab with it is shown) can show together.
+const KINDS = ["blocked", "working", "done"];
+export function dots(t, match) {
+  const have = new Set(agents().filter(match).map((a) => a.status));
+  const shown = KINDS.filter((k) => have.has(k));
+  if (!shown.length) return null;
+  return h_flex().flex_none().gap(3).items_center().children(shown.map((k) => div().size(7).rounded(4).bg(t[k] ?? t.unknown)
+    .when(k === "working", (d) => d.loop("opacity", { from: 0.35, to: 1, period: 1200 }))));
 }
 
 export function tone(t, status) {
@@ -443,7 +454,8 @@ export default class Spaces extends View {
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/wb-spaces/icons/branch.svg").size(13).text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
-          .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(w.name))
+          .child(div().flex_shrink(1).min_w(0).max_w(150).truncate().text_color(t.foreground).child(w.name))
+          .child(dots(t, (a) => a.space === w.id) ?? div())
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
   }

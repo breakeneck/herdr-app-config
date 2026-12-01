@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, readTextFile, focused, notify } from "herdr";
+import { spaces, agents, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, readTextFile, focused, notify } from "herdr";
 import { modelOf, family, modelColors, HIGHLIGHT } from "./model.js";
 // Soft dependency: is mods/<name>/ installed? Cached per name, re-read at most once a minute (assumed present until the first read answers).
 const _soft = {};
@@ -147,6 +147,7 @@ export default class Tabs extends View {
       // A tab working on Fable or Sonnet: a tag in its color, so it's clear which model the tab talks to.
       const hl = panes().map(p => p.tab === c.id && p.terminal ? family(modelOf(p.terminal, p.app)) : "").find(f => f in HIGHLIGHT);
       const label = hl ? hl[0].toUpperCase() + hl.slice(1) : "";
+      const states = new Set(agents().filter(a => a.tab === c.id).map(a => a.status));
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
       // The tag says it, so the menu's " · Fable" / " · Sonnet" suffix isn't repeated in the name.
       const shown_name = hl ? name.replace(new RegExp(`\\s*·\\s*${hl}$`, "i"), "") || name : name;
@@ -168,8 +169,10 @@ export default class Tabs extends View {
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${shown_name} Z` : shown_name))
         .when(Boolean(hl), el => el.child(div().flex_none().px(5).h(15).flex().items_center().rounded(4).bg(mc[hl]).text_size(10).font_semibold().text_color(HIGHLIGHT[hl]).child(label)))
-        .when(c.status === "working", el => el.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
+        // Every state its agents are in, side by side: blocked (red dot), working (spinner), done (blue dot, unread).
+        .when(states.has("blocked"), el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked)))
+        .when(states.has("working"), el => el.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(states.has("done"), el => el.child(div().size(6).rounded(3).flex_none().bg(t.done)))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/wb-tabs/icons/close.svg").size(12))));
     };
     const root = layout(), w = window();
