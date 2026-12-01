@@ -13,6 +13,8 @@ const key = () => JSON.stringify(location());
 // so every copy (and a return to that repo) shows it; its result always lands in that repo's draft.
 const COMMIT_ACTION = "wb.commit.action"; // "commit" | "push": what the Commit button does
 const commitAction = () => (shared(COMMIT_ACTION) === "push" ? "push" : "commit");
+const GEN_ACTION = "wb.generate.action"; // "generate" | "push": Generate only writes the message, or then commits and pushes it
+const genAction = () => (shared(GEN_ACTION) === "push" ? "push" : "generate");
 const DRAFTS = "wb.commit.drafts", GENERATING = "wb.commit.generating";
 const BOOT = Date.now(); // module load: a flag started before it belongs to code that no longer runs (hot reload, restart)
 const repoIdOf = (on, root) => `${on ?? "local"}:${root}`;
@@ -370,7 +372,7 @@ export default class Changes extends View {
   // Claude rides the person's subscription and starts inside the repo folder; local goes to the endpoint.
   generate(cx) {
     if (this.branchView() || !this.root || running(this.repoId) || this.busy || this.loading || this.context !== key()) return;
-    const root = this.root, on = this.on, id = this.repoId, hasHead = this.hasHead, against = this.against;
+    const root = this.root, on = this.on, id = this.repoId, hasHead = this.hasHead, against = this.against, context = this.context, andPush = genAction() === "push";
     // Only the checked files are described; all checked: the whole tree.
     const picked = this.checkedFiles(), only = picked.length < this.files.length ? ["--", ...picked.map((f) => f.path)] : [];
     this.note = null;
@@ -394,7 +396,9 @@ export default class Changes extends View {
         // Always kept in that repo's draft; also in the box when that repo is the one shown now.
         storeDraft(id, msg);
         if (this.repoId === id) this.setText(msg);
-        else notify({ title: "Commit message ready", body: id.replace(/^[^:]*:/, "").split("/").pop(), level: "success" });
+        // Generate and Push: commit the checked files with it and push, if this repo is still the one shown.
+        if (andPush && this.repoId === id && this.context === context) { setGenerating(id, false); this.commit(cx, true); return; }
+        if (this.repoId !== id) notify({ title: "Commit message ready", body: id.replace(/^[^:]*:/, "").split("/").pop(), level: "success" });
       } catch (e) {
         const failed = `Generate failed: ${e}`;
         if (this.repoId === id) this.note = failed;
@@ -413,8 +417,14 @@ export default class Changes extends View {
       .on_click(() => { closeOverlay(props()?.overlay); action(); })
       .child(svg("mods/wb-changes/icons/settings.svg").size(13).text_color(t.muted)).child(label);
     // Same shape as AI review's ▾ in wb-prs: the model that writes commit messages, then settings.
-    const pk = props()?.project, cur = modelFor("commit", pk);
+    const pk = props()?.project, cur = modelFor("commit", pk), act = genAction();
     return v_flex().p(6).gap(1).w_full().bg(t.raised).text_color(t.foreground)
+      .children([["generate", "Generate"], ["push", "Generate and Push"]].map(([id, label]) => h_flex().id(`ga-${id}`).h(30).px(10).gap(8).items_center().rounded(6).cursor_pointer()
+        .text_size(12.5).hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => { setShared(GEN_ACTION, id); closeOverlay(props()?.overlay); })
+        .child(div().w(14).text_size(12).text_color(t.accent).child(id === act ? "✓" : "")).child(label)))
+      .child(div().h(1).my(2).bg(t.border))
       .when(installed("wb-ai"), (e) => e
         .child(div().px(8).py(4).text_size(10).font_semibold().text_color(t.dim).child("COMMIT WITH"))
         .children(models().map((m) => h_flex().id(`cm-${m.id}`).h(26).px(8).gap(6).items_center().rounded(5).cursor_pointer()
@@ -439,9 +449,10 @@ export default class Changes extends View {
         .child(div().w(14).text_size(12).text_color(t.accent).child(id === cur ? "✓" : "")).child(label)));
   }
 
-  commit(cx) {
+  // push: true pushes after committing whatever the Commit button is set to (Generate and Push).
+  commit(cx, forcePush = false) {
     if (this.branchView() || !this.message.trim() || !this.toCommit().length || !this.root || this.busy || this.loading || this.context !== key()) return;
-    const root = this.root, on = this.on, context = this.context, message = this.message.trim(), id = this.repoId, push = commitAction() === "push";
+    const root = this.root, on = this.on, context = this.context, message = this.message.trim(), id = this.repoId, push = forcePush || commitAction() === "push";
     // Everything checked: stage all. Otherwise stage and commit just the checked paths (literal, not globs).
     const picked = this.toCommit().map((f) => f.path), partial = picked.length < this.files.filter((f) => f.dirty !== false).length;
     this.busy = true; this.note = null; this.phase = "Committing…";
@@ -893,10 +904,10 @@ export default class Changes extends View {
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { this.prHint = null; cx.notify(); }).child("✕"))))
         .child(h_flex().gap(8).items_center()
           .child(h_flex().id("generate").h(30).flex_none().rounded(8).overflow_hidden().border_1().border_color(genEnabled ? t.accent : t.border)
-            .child(h_flex().id("generate-run").px(12).h_full().items_center().gap(6).text_size(12).text_color(generating ? t.accent : genEnabled ? t.accent : t.dim).when(genEnabled, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover))).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => this.generate(cx)).tooltip(ro ? roTip : `Write the commit message from the ${nChecked < total ? "checked files' " : ""}diff with ${modelFor("commit", this.pk)?.name ?? "no model"} (${describe(modelFor("commit", this.pk))})`)
+            .child(h_flex().id("generate-run").px(12).h_full().items_center().gap(6).text_size(12).text_color(generating ? t.accent : genEnabled ? t.accent : t.dim).when(genEnabled, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover))).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => this.generate(cx)).tooltip(ro ? roTip : `Write the commit message from the ${nChecked < total ? "checked files' " : ""}diff with ${modelFor("commit", this.pk)?.name ?? "no model"} (${describe(modelFor("commit", this.pk))})${genAction() === "push" ? ", then commit the checked files with it and push" : ""}`)
               .child(generating ? svg("mods/wb-changes/icons/spinner.svg").size(12).text_color(t.accent).spin(900) : svg("mods/wb-changes/icons/layers.svg").size(12))
-              .child(generating ? "Generating…" : "Generate"))
-            .child(div().id("generate-menu").w(26).h_full().flex().items_center().justify_center().border_l(1).border_color(t.border).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("More").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => openOverlay({ mod: "wb-changes", kind: "popup", width: 300, height: 26 * Math.max(1, models().length) + 130, props: { menu: true, project: this.pk } })).child(svg("mods/wb-changes/icons/chevron-down.svg").size(12))))
+              .child(generating ? "Generating…" : genAction() === "push" ? "Generate and Push" : "Generate"))
+            .child(div().id("generate-menu").w(26).h_full().flex().items_center().justify_center().border_l(1).border_color(t.border).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("More").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => openOverlay({ mod: "wb-changes", kind: "popup", width: 300, height: 26 * Math.max(1, models().length) + 197, props: { menu: true, project: this.pk } })).child(svg("mods/wb-changes/icons/chevron-down.svg").size(12))))
           .child(div().flex_1())
           .child(h_flex().id("commit").h(30).flex_none().rounded(8).overflow_hidden().bg(enabled ? t.solid : t.raised)
             .child(h_flex().id("commit-run").px(14).h_full().items_center().text_size(12).text_color(enabled ? t.solid_foreground : t.dim).when(enabled, (e) => e.cursor_pointer()).when(ro, (e) => e.tooltip(roTip)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => this.commit(cx))
