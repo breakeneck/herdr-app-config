@@ -34,7 +34,9 @@ export function family(model) {
   const m = String(model || "").toLowerCase();
   return ["fable", "opus", "sonnet", "haiku"].find((f) => m.includes(f)) || (m ? "other" : "");
 }
-// Fable stands out (amber), Opus is quieter (violet); the light theme gets deeper shades.
+// Fable (amber) and Sonnet (teal) stand out, Opus is quieter (violet); the light theme gets deeper shades.
 export function modelColors(dark) {
-  return { fable: dark ? "#f0a020" : "#b86e00", opus: dark ? "#a78bfa" : "#6d4fd8" };
+  return { fable: dark ? "#f0a020" : "#b86e00", sonnet: dark ? "#2ec4a6" : "#0b8a73", opus: dark ? "#a78bfa" : "#6d4fd8" };
 }
+// The families whose tabs and panes are highlighted in their color, and the text on their filled tag.
+export const HIGHLIGHT = { fable: "#1a1205", sonnet: "#04201b" };

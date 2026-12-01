@@ -146,7 +146,7 @@ function project() {
   const sp = p.spaces.map(spaceById).filter(Boolean);
   return `<header class="bar"><button class="icon" data-go="/">‹</button><h1>${esc(p.name)}</h1><button class="icon" data-act="reload" aria-label="Refresh" title="Refresh">⟳</button></header>
   ${fold('branch', `${I_BRANCH}<span class="ft" id="pgit">${gitLine(p.git) || 'Branch'}</span>`, '<div id="branches" class="fbody">Loading...</div>')}
-  <div class="actions"><button class="primary" data-act="new" data-kind="claude">+ Claude</button><button class="fablebtn" data-act="new" data-kind="fable">+ Fable</button><button data-act="new" data-kind="shell">+ Shell</button></div>
+  <div class="actions"><button class="primary" data-act="new" data-kind="claude">+ Claude</button><button class="fablebtn" data-act="new" data-kind="fable">+ Fable</button><button class="sonnetbtn" data-act="new" data-kind="sonnet">+ Sonnet</button><button data-act="new" data-kind="shell">+ Shell</button></div>
   <div id="tabs">${p.open ? tabsHtml(sp) : '<div class="empty">No open space. The buttons create one.</div>'}</div>
   ${fold('changes', '<span class="ft">Changes</span><span class="pill" id="ccount"></span>',
     `<div id="changes"><div id="callrow"></div><div id="clist"><div class="cnote">Loading changes…</div></div>
@@ -342,7 +342,7 @@ function findOwner(addr) {
   for (const id of state.other) { const s = spaceById(id); if (s && s.tabs.some((t) => t.terminals.some((x) => x.address === addr))) return '/o/' + id; }
   return '/';
 }
-// The terminal screen's title: program + model tag (Fable tints the whole screen); redone on state pushes,
+// The terminal screen's title: program + model tag (Fable and Sonnet tint the whole screen); redone on state pushes,
 // since a just-created terminal isn't in the state yet when the screen opens.
 function termHead() {
   const ts = $('#ts'), h = $('#thead'); if (!ts || !h) return;

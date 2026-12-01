@@ -547,15 +547,15 @@ async function handleApi(req, res, url) {
     const spaceId = space || 'sp' + rid(), tabId = 'tb' + rid();
     const args = ['run', '--bg', '--keep', '--no-parent', '--cwd', cwd, '--label', 'herdr.space=' + spaceId, '--label', 'herdr.tab=' + tabId, '--json'];
     // Like the desktop's launcher: the agent in the interactive shell, which stays open after it exits.
-    // fable: Claude Code on the Fable model; the label marks it even before claude shows in the foreground.
-    if (body.kind === 'fable') args.push('--label', 'herdr.model=fable', '--', 'bash', '-ic', 'claude --model fable; exec bash -i');
+    // fable / sonnet: Claude Code on that model; the label marks it even before claude shows in the foreground.
+    if (body.kind === 'fable' || body.kind === 'sonnet') args.push('--label', 'herdr.model=' + body.kind, '--', 'bash', '-ic', `claude --model ${body.kind}; exec bash -i`);
     else if (body.kind === 'claude') args.push('--', 'bash', '-ic', 'claude; exec bash -i');
     const r = await run(HC, args);
     if (!r.ok) return send(res, 500, { error: (r.stderr || r.stdout).trim() });
     let address = null; try { address = JSON.parse(r.stdout).address; } catch {}
     // The desktop app adopts labelled terminals into its document, but only while it runs: write the tab ourselves.
     if (address) {
-      try { await adopt(address, spaceId, tabId, cwd, body.kind === 'fable' ? 'Fable' : body.kind === 'claude' ? 'Claude Code' : ''); }
+      try { await adopt(address, spaceId, tabId, cwd, body.kind === 'fable' ? 'Fable' : body.kind === 'sonnet' ? 'Sonnet' : body.kind === 'claude' ? 'Claude Code' : ''); }
       catch (e) { console.error('adopt', e.message); }
     }
     return send(res, 200, { ok: true, address, newSpace: !space });

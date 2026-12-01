@@ -5,7 +5,22 @@
       "icon": "icons/claude.svg",
       "tint": false,
       "tile": "#f0a020",
-      "run": ["claude", "--model", "fable"]
+      "run": [
+        "claude",
+        "--model",
+        "fable"
+      ]
+    },
+    "claude-sonnet": {
+      "name": "Claude Code · Sonnet",
+      "icon": "icons/claude.svg",
+      "tint": false,
+      "tile": "#2ec4a6",
+      "run": [
+        "claude",
+        "--model",
+        "sonnet"
+      ]
     }
   }
 }

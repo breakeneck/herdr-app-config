@@ -7,7 +7,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home, layout, settings } from "herdr";
-import { modelOf, family, modelColors } from "./model.js";
+import { modelOf, family, modelColors, HIGHLIGHT } from "./model.js";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -66,12 +66,12 @@ export default class Pane extends View {
     const st = p.status;
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
-    // Claude's model as a tag after the name; a Fable pane's header is tinted amber, so it's clear what runs here.
+    // Claude's model as a tag after the name; a Fable (amber) or Sonnet (teal) pane's header is tinted, so it's clear what runs here.
     const model = modelOf(p.terminal, p.app), fam = family(model), mc = modelColors(settings().dark);
-    const fable = fam === "fable";
+    const hl = fam in HIGHLIGHT ? mc[fam] : null;
     const tag = !fam ? null : div().flex_none().px(6).h(17).flex().items_center().rounded(5).text_size(10.5).font_semibold()
-      .when(fable, el => el.bg(mc.fable).text_color("#1a1205"))
-      .when(!fable, el => el.border(1).border_color(fam === "opus" ? mc.opus : t.border).text_color(fam === "opus" ? mc.opus : t.muted))
+      .when(Boolean(hl), el => el.bg(hl).text_color(HIGHLIGHT[fam]))
+      .when(!hl, el => el.border(1).border_color(fam === "opus" ? mc.opus : t.border).text_color(fam === "opus" ? mc.opus : t.muted))
       .child(fam === "other" ? model : fam[0].toUpperCase() + fam.slice(1));
     return h_flex()
       .id(`pane-head-${pane}`)
@@ -79,10 +79,10 @@ export default class Pane extends View {
       .px(10)
       .gap(8)
       .items_center()
-      .bg(fable ? mc.fable + "1f" : t.background)
-      .when(bottom, el => el.border_t(fable ? 2 : 1))
-      .when(!bottom, el => el.border_b(fable ? 2 : 1))
-      .border_color(fable ? mc.fable : t.border)
+      .bg(hl ? hl + "1f" : t.background)
+      .when(bottom, el => el.border_t(hl ? 2 : 1))
+      .when(!bottom, el => el.border_b(hl ? 2 : 1))
+      .border_color(hl ?? t.border)
       .text_size(12)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
