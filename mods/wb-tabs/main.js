@@ -245,7 +245,7 @@ export default class Tabs extends View {
             ))
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
       .when(Boolean(usageAt), el => el.child(usageButton))
-      .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .child(button("tab-new", "+", () => openOverlay({ mod: "wb-new-menu", kind: "popup", width: 250, height: 512 })))
       .children(PANELS.flatMap(([mod, label, icon]) => {
         const block = body?.children?.find((c) => c.content?.mod === mod);
         return block ? [panelButton(block.id, label, icon)] : [];

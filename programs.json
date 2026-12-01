@@ -21,6 +21,18 @@
         "--model",
         "sonnet"
       ]
+    },
+    "claude-fable-home": {
+      "name": "Claude Code · Home · Fable",
+      "icon": "icons/claude.svg",
+      "tint": false,
+      "tile": "#f0a020",
+      "run": [
+        "claude",
+        "home",
+        "--model",
+        "fable"
+      ]
     }
   }
 }
