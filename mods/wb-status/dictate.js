@@ -2,7 +2,9 @@
 // F5 (wb-status.toggle) starts recording the Mac's microphone (sox `rec`), F5 again stops it: the
 // audio goes to OpenAI's transcription API and the text is pasted into the terminal that had
 // the keyboard when recording started (terminal.paste: works for terminals on other machines
-// too), without Enter. Shift-F5 (wb-status.cancel) or the pill's ✕ drops the recording.
+// too), without Enter. F6 (wb-status.hold) is push-to-talk: it listens while F6 is held (the status
+// bar takes the keyboard to see the release), and on release transcribes, pastes and presses Enter
+// (hc keys). Shift-F5 (wb-status.cancel) or the pill's ✕ drops the recording.
 // The key: ~/.config/herdr-dictate/openai_key (outside this repo). Optional
 // ~/.config/herdr-dictate/config.json: { "model", "language", "prompt" }.
 // The status bar (wb-status) extends this class and puts dictateView() right after its agent count:
@@ -10,7 +12,7 @@
 // growing WAV), like the ChatGPT composer. Keys: wb-status.toggle (F5), wb-status.cancel (Shift-F5).
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { nextCommand, exec, run, focused, theme, home, readTextFile, checking } from "herdr";
+import { nextCommand, exec, hc, run, focused, theme, home, readTextFile, checking } from "herdr";
 
 const DIR = () => `${home()}/.config/herdr-dictate`;
 const DEFAULTS = {
@@ -38,6 +40,7 @@ export default class Dictate extends View {
     this.state = "idle"; // idle | recording | transcribing | error
     this.message = "";
     this.run = 0;
+    this.handle = cx.focus_handle();
     if (checking()) return;
     // The bars: what the recording added since the last look, a bar per 50 ms.
     cx.timer.every(100, (cx) => {
@@ -61,14 +64,17 @@ export default class Dictate extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "toggle") this.state === "recording" ? this.stop(cx) : this.state !== "transcribing" && this.start(cx);
+        // Held F6 repeats the command: only the first press starts; the release (on_key_up) stops.
+        else if (c === "hold") { if (this.state === "idle" || this.state === "error") { this.start(cx, true); this.handle.focus(); } }
         else if (c === "cancel") this.cancel(cx);
         cx.notify();
       }
     });
   }
 
-  start(cx) {
+  start(cx, submit = false) {
     const id = ++this.run, stamp = `${Date.now()}`;
+    this.submit = submit;
     this.target = focused()?.terminal ?? null;
     this.wav = `/tmp/herdr-dictate-${stamp}.wav`;
     this.pid = `/tmp/herdr-dictate-${stamp}.pid`;
@@ -89,6 +95,7 @@ export default class Dictate extends View {
     if (this.state === "idle") return;
     this.run++;
     const wav = this.wav;
+    if (this.submit && this.target && this.state === "recording") run("pane.focus", { terminal: this.target });
     this.state = "idle";
     cx.spawn(async () => { await this.kill(); if (wav) await exec("rm", ["-f", wav]).catch(() => {}); });
   }
@@ -100,8 +107,10 @@ export default class Dictate extends View {
   }
 
   stop(cx) {
-    const id = this.run, wav = this.wav, target = this.target;
+    const id = this.run, wav = this.wav, target = this.target, submit = this.submit;
     this.state = "transcribing"; cx.notify();
+    // Push-to-talk had the keyboard: give it back to the terminal now.
+    if (submit && target) run("pane.focus", { terminal: target });
     cx.spawn(async (cx) => {
       try {
         await this.kill();
@@ -121,7 +130,7 @@ export default class Dictate extends View {
         const text = r.stdout.trim().replace(/(?<!\.)\.$/, "");
         if (this.run !== id) return;
         if (!text) throw new Error("Нічого не почуто");
-        await this.paste(text, target);
+        await this.paste(text, target, submit);
         this.state = "idle"; cx.notify();
       } catch (e) {
         this.fail(cx, id, String(e.message ?? e));
@@ -135,19 +144,22 @@ export default class Dictate extends View {
   // (Харе → –•–∞—Ä–µ).
   // Through the clipboard, which terminal.paste reads (bracketed paste, any machine); the person's
   // text clipboard is put back after.
-  async paste(text, target) {
+  async paste(text, target, submit = false) {
     const before = await exec("sh", ["-c", `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbpaste`]).catch(() => null);
     await exec("sh", ["-c", `printf %s "$1" | LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy`, "_", text]);
     if (target) run("pane.focus", { terminal: target });
     run("terminal.paste", {});
     await exec("sleep", ["0.6"]);
+    if (submit && target) await hc(["keys", target, "enter"]);
     if (before?.stdout) await exec("sh", ["-c", `printf %s "$1" | LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy`, "_", before.stdout]);
   }
 
   async close() { await this.kill(); }
 
   dictateView(t) {
-    const bar = h_flex().id("dictate").gap(8).items_center().flex_shrink(1).min_w(0);
+    const bar = h_flex().id("dictate").gap(8).items_center().flex_shrink(1).min_w(0)
+      .track_focus(this.handle)
+      .on_key_up((e, cx) => { if (this.submit && this.state === "recording" && e.key === "f6") { this.stop(cx); cx.notify(); } });
     const button = (id, child, tip, action) => h_flex().id(id).h(20).px(6).gap(5).rounded(5).items_center().cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { action(cx); cx.notify(); }).child(child);
@@ -157,7 +169,7 @@ export default class Dictate extends View {
       const lv = [...Array(Math.max(0, BARS - this.levels.length)).fill(0), ...this.levels];
       return bar
         .child(h_flex().h(18).gap(2).items_center().children(lv.map((v) => div().w(2).h(Math.max(2, Math.round(v * 16))).rounded(1).bg(t.foreground))))
-        .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child("Готово"), "Розпізнати й вставити (F5)", (cx) => this.stop(cx)))
+        .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child(this.submit ? "Відпусти F6 — надіслати" : "Готово"), this.submit ? "Розпізнати, вставити й натиснути Enter" : "Розпізнати й вставити (F5)", (cx) => this.stop(cx)))
         .child(button("dictate-x", "✕", "Скасувати (Shift-F5)", (cx) => this.cancel(cx)));
     }
     if (this.state === "transcribing")
@@ -166,6 +178,6 @@ export default class Dictate extends View {
       return bar.child(div().size(7).rounded(4).flex_none().bg(t.blocked)).child(div().min_w(0).truncate().text_color(t.blocked).child(this.message))
         .child(button("dictate-x", "✕", "Закрити", (cx) => { this.state = "idle"; }));
     return bar.child(button("dictate-start", h_flex().gap(5).items_center().child(mic(t.muted)).child("Диктувати").child(div().text_color(t.dim).child("F5")),
-      "Голосовий набір у термінал (OpenAI). F5 — почати / закінчити", (cx) => this.start(cx)));
+      "Голосовий набір у термінал (OpenAI). F5 — почати / закінчити; F6 — тримай і говори, відпусти — надіслати з Enter", (cx) => this.start(cx)));
   }
 }
