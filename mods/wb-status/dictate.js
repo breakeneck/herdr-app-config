@@ -21,6 +21,13 @@ const DEFAULTS = {
   prompt: "Диктування в термінал, переважно українською, іноді англійською. Технічні слова пиши англійською: git, commit, push, Claude, Herdr, Fable, Opus, Sonnet.",
 };
 const MAX_SECONDS = 300;
+// Enter as a real keystroke, only while Herdr is in front (the terminal has the keyboard by then): instant,
+// unlike `hc keys`, which waits for ~3 s of quiet in the terminal. Needs Herdr allowed in Accessibility.
+const ENTER = `tell application "System Events"
+  if name of first application process whose frontmost is true is not "Herdr" then return "away"
+  key code 36
+end tell
+return "ok"`;
 const BARS = 34, WINDOW = 1600; // bars shown; bytes per bar (50 ms of 16 kHz 16-bit mono)
 // The RMS of each 50 ms window added to the WAV since byte $2 (after its 44-byte header); then the new size.
 const LEVELS = `s=$(stat -f%z "$1" 2>/dev/null || echo 0); o=$2; [ "$o" -lt 44 ] && o=44
@@ -149,8 +156,13 @@ export default class Dictate extends View {
     await exec("sh", ["-c", `printf %s "$1" | LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy`, "_", text]);
     if (target) run("pane.focus", { terminal: target });
     run("terminal.paste", {});
-    await exec("sleep", ["0.6"]);
-    if (submit && target) await hc(["keys", target, "enter"]);
+    await exec("sleep", ["0.15"]);
+    if (submit && target) {
+      const r = await exec("osascript", ["-e", ENTER]).catch(() => null);
+      // No permission (or another app in front): the slow way, still into the right terminal.
+      if (r?.stdout.trim() !== "ok") await hc(["keys", target, "enter"]);
+    }
+    await exec("sleep", ["0.3"]);
     if (before?.stdout) await exec("sh", ["-c", `printf %s "$1" | LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy`, "_", before.stdout]);
   }
 
