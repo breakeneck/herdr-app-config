@@ -1,15 +1,16 @@
 // Voice typing into Herdr's terminals through OpenAI, local and remote alike.
-// F5 (wb-status.toggle) starts recording the Mac's microphone (sox `rec`), F5 again stops it: the
+// F5 (wb-status.press): a short press starts recording the Mac's microphone (sox `rec`), F5 again stops it: the
 // audio goes to OpenAI's transcription API and the text is pasted into the terminal that had
 // the keyboard when recording started (terminal.paste: works for terminals on other machines
-// too), without Enter. F6 (wb-status.hold) is push-to-talk: it listens while F6 is held (the status
+// too), without Enter. A long F5 press (held over LONG ms) or F6 (wb-status.hold) is push-to-talk: it listens while held (the status
 // bar takes the keyboard to see the release), and on release transcribes, pastes and presses Enter
 // (hc keys). Shift-F5 (wb-status.cancel) or the pill's ✕ drops the recording.
 // The key: ~/.config/herdr-dictate/openai_key (outside this repo). Optional
 // ~/.config/herdr-dictate/config.json: { "model", "language", "prompt" }.
 // The status bar (wb-status) extends this class and puts dictateView() right after its agent count:
 // a mic button when idle; while recording, level bars that scroll in from the right (read from the
-// growing WAV), like the ChatGPT composer. Keys: wb-status.toggle (F5), wb-status.cancel (Shift-F5).
+// growing WAV), like the ChatGPT composer. Keys: wb-status.press (F5), wb-status.hold (F6), wb-status.cancel (Shift-F5);
+// wb-status.toggle starts / stops without the press logic.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { nextCommand, exec, hc, run, focused, theme, home, readTextFile, checking } from "herdr";
@@ -21,6 +22,7 @@ const DEFAULTS = {
   prompt: "Диктування в термінал, переважно українською, іноді англійською. Технічні слова пиши англійською: git, commit, push, Claude, Herdr, Fable, Opus, Sonnet.",
 };
 const MAX_SECONDS = 300;
+const LONG = 400; // ms: an F5 held at least this long is push-to-talk, a shorter one starts / stops
 // Enter as a real keystroke, only while Herdr is in front (the terminal has the keyboard by then): instant,
 // unlike `hc keys`, which waits for ~3 s of quiet in the terminal. Needs Herdr allowed in Accessibility.
 const ENTER = `tell application "System Events"
@@ -71,8 +73,14 @@ export default class Dictate extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "toggle") this.state === "recording" ? this.stop(cx) : this.state !== "transcribing" && this.start(cx);
-        // Held F6 repeats the command: only the first press starts; the release (on_key_up) stops.
-        else if (c === "hold") { if (this.state === "idle" || this.state === "error") { this.start(cx, true); this.handle.focus(); } }
+        // A held key repeats its command: only the first press acts; the release (on_key_up) decides.
+        else if (c === "hold" || c === "press") {
+          if (this.state === "idle" || this.state === "error") {
+            this.start(cx, c === "hold");
+            // The status bar takes the keyboard to see the release.
+            this.mode = c; this.key = c === "hold" ? "f6" : "f5"; this.pressedAt = Date.now(); this.grabbed = true; this.handle.focus();
+          } else if (c === "press" && this.state === "recording" && this.mode === "toggle") this.stop(cx);
+        }
         else if (c === "cancel") this.cancel(cx);
         cx.notify();
       }
@@ -81,7 +89,7 @@ export default class Dictate extends View {
 
   start(cx, submit = false) {
     const id = ++this.run, stamp = `${Date.now()}`;
-    this.submit = submit;
+    this.submit = submit; this.mode = submit ? "hold" : "toggle"; this.grabbed = false;
     this.target = focused()?.terminal ?? null;
     this.wav = `/tmp/herdr-dictate-${stamp}.wav`;
     this.pid = `/tmp/herdr-dictate-${stamp}.pid`;
@@ -94,15 +102,24 @@ export default class Dictate extends View {
     });
   }
 
+  // Stop the recorder: SIGINT (sox finishes the WAV), then again, then TERM / KILL if it's still there,
+  // found by its pid file or by its command line (the pid file can be gone after a reload).
   async kill() {
-    if (this.pid) await exec("sh", ["-c", `[ -s "$1" ] && kill -INT "$(cat "$1")" 2>/dev/null; rm -f "$1"`, "_", this.pid]).catch(() => {});
+    if (!this.pid) return;
+    await exec("sh", ["-c", `p=$(cat "$1" 2>/dev/null); rm -f "$1"; m="^[^ ]*rec -q .*$2"
+for sig in INT INT TERM KILL; do
+  a=""; [ -n "$p" ] && kill -0 "$p" 2>/dev/null && a=1; pgrep -f "$m" >/dev/null && a=1
+  [ -z "$a" ] && exit 0
+  [ -n "$p" ] && kill -$sig "$p" 2>/dev/null; pkill -$sig -f "$m" 2>/dev/null; sleep 0.4
+done`, "_", this.pid, this.wav ?? "/nonexistent"], { timeout: 5000 }).catch(() => {});
   }
 
   cancel(cx) {
     if (this.state === "idle") return;
     this.run++;
     const wav = this.wav;
-    if (this.submit && this.target && this.state === "recording") run("pane.focus", { terminal: this.target });
+    if (this.grabbed && this.target && this.state === "recording") run("pane.focus", { terminal: this.target });
+    this.grabbed = false;
     this.state = "idle";
     cx.spawn(async () => { await this.kill(); if (wav) await exec("rm", ["-f", wav]).catch(() => {}); });
   }
@@ -117,11 +134,12 @@ export default class Dictate extends View {
     const id = this.run, wav = this.wav, target = this.target, submit = this.submit;
     this.state = "transcribing"; cx.notify();
     // Push-to-talk had the keyboard: give it back to the terminal now.
-    if (submit && target) run("pane.focus", { terminal: target });
+    if (this.grabbed && target) run("pane.focus", { terminal: target });
+    this.grabbed = false;
     cx.spawn(async (cx) => {
       try {
         await this.kill();
-        try { await this.recording; } catch {}
+        await Promise.race([this.recording.catch(() => {}), exec("sleep", ["2"])]);
         const size = await exec("sh", ["-c", `wc -c < "$1" 2>/dev/null || echo 0`, "_", wav]);
         if (Number(size.stdout.trim()) < 16000) throw new Error("Запис закороткий або мікрофон недоступний (дозволь Herdr мікрофон у System Settings → Privacy → Microphone)");
         let cfg = DEFAULTS;
@@ -171,7 +189,15 @@ export default class Dictate extends View {
   dictateView(t) {
     const bar = h_flex().id("dictate").gap(8).items_center().flex_shrink(1).min_w(0)
       .track_focus(this.handle)
-      .on_key_up((e, cx) => { if (this.submit && this.state === "recording" && e.key === "f6") { this.stop(cx); cx.notify(); } });
+      .on_key_up((e, cx) => {
+        if (this.state !== "recording" || !this.grabbed || e.key !== this.key) return;
+        // F5 let go quickly: keep listening until F5 again (keyboard back to the terminal); held: send with Enter.
+        if (this.mode === "press" && Date.now() - this.pressedAt < LONG) {
+          this.mode = "toggle"; this.grabbed = false;
+          if (this.target) run("pane.focus", { terminal: this.target });
+        } else { this.submit = true; this.stop(cx); }
+        cx.notify();
+      });
     const button = (id, child, tip, action) => h_flex().id(id).h(20).px(6).gap(5).rounded(5).items_center().cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { action(cx); cx.notify(); }).child(child);
@@ -181,7 +207,7 @@ export default class Dictate extends View {
       const lv = [...Array(Math.max(0, BARS - this.levels.length)).fill(0), ...this.levels];
       return bar
         .child(h_flex().h(18).gap(2).items_center().children(lv.map((v) => div().w(2).h(Math.max(2, Math.round(v * 16))).rounded(1).bg(t.foreground))))
-        .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child(this.submit ? "Відпусти F6 — надіслати" : "Готово"), this.submit ? "Розпізнати, вставити й натиснути Enter" : "Розпізнати й вставити (F5)", (cx) => this.stop(cx)))
+        .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child(this.mode === "toggle" ? "F5 — готово" : `Відпусти ${this.mode === "hold" ? "F6" : "F5"} — надіслати`), this.mode === "toggle" ? "Розпізнати й вставити, без Enter (F5)" : "Розпізнати, вставити й натиснути Enter", (cx) => this.stop(cx)))
         .child(button("dictate-x", "✕", "Скасувати (Shift-F5)", (cx) => this.cancel(cx)));
     }
     if (this.state === "transcribing")
@@ -190,6 +216,6 @@ export default class Dictate extends View {
       return bar.child(div().size(7).rounded(4).flex_none().bg(t.blocked)).child(div().min_w(0).truncate().text_color(t.blocked).child(this.message))
         .child(button("dictate-x", "✕", "Закрити", (cx) => { this.state = "idle"; }));
     return bar.child(button("dictate-start", h_flex().gap(5).items_center().child(mic(t.muted)).child("Диктувати").child(div().text_color(t.dim).child("F5")),
-      "Голосовий набір у термінал (OpenAI). F5 — почати / закінчити; F6 — тримай і говори, відпусти — надіслати з Enter", (cx) => this.start(cx)));
+      "Голосовий набір у термінал (OpenAI). F5 коротко — почати, F5 ще раз — вставити без Enter; F5 (або F6) тримати — слухає, відпустив — вставити й Enter", (cx) => this.start(cx)));
   }
 }
