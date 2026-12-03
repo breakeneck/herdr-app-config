@@ -5,7 +5,8 @@
 // too), without Enter. Shift-F5 (dictate.cancel) or the pill's ✕ drops the recording.
 // The key: ~/.config/herdr-dictate/openai_key (outside this repo). Optional
 // ~/.config/herdr-dictate/config.json: { "model", "language", "prompt" }.
-// Shown as a floating pill at the bottom of the layout while it listens or transcribes.
+// Lives in the status bar (a block beside workspace-status): a mic button when idle; while recording,
+// level bars that scroll in from the right (read from the growing WAV), like the ChatGPT composer.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { nextCommand, exec, run, focused, theme, home, readTextFile, checking } from "herdr";
@@ -17,9 +18,15 @@ const DEFAULTS = {
   prompt: "Диктування в термінал, переважно українською, іноді англійською. Технічні слова пиши англійською: git, commit, push, Claude, Herdr, Fable, Opus, Sonnet.",
 };
 const MAX_SECONDS = 300;
+const BARS = 34, WINDOW = 1600; // bars shown; bytes per bar (50 ms of 16 kHz 16-bit mono)
+// The RMS of each 50 ms window added to the WAV since byte $2 (after its 44-byte header); then the new size.
+const LEVELS = `s=$(stat -f%z "$1" 2>/dev/null || echo 0); o=$2; [ "$o" -lt 44 ] && o=44
+if [ "$s" -gt "$o" ]; then tail -c +$((o + 1)) "$1" | head -c $(( (s - o) / ${WINDOW} * ${WINDOW} )) | od -An -v -t d2 |
+  awk '{for(i=1;i<=NF;i++){t+=$i*$i;n++; if(n==${WINDOW / 2}){printf "%.4f ", sqrt(t/n)/32768; t=0;n=0}}}'; fi
+echo; echo $(( o + (s > o ? (s - o) / ${WINDOW} * ${WINDOW} : 0) ))`;
 
 // Records until SIGINT (sox then finishes the WAV) or MAX_SECONDS; its pid goes to a file for stopping.
-const RECORD = `echo $$ > "$1"; R=$(command -v rec || echo /opt/homebrew/bin/rec); exec "$R" -q -c 1 -r 16000 -b 16 "$2" trim 0 ${MAX_SECONDS}`;
+const RECORD = `echo $$ > "$1"; R=$(command -v rec || echo /opt/homebrew/bin/rec); exec "$R" -q --buffer 1600 -c 1 -r 16000 -b 16 "$2" trim 0 ${MAX_SECONDS}`;
 // The key stays out of argv: curl reads the header from stdin.
 const TRANSCRIBE = `k=$(tr -d ' \\r\\n' < "$1") || exit 3; [ -n "$k" ] || exit 3
 printf 'Authorization: Bearer %s\\n' "$k" | curl -sS --fail-with-body --max-time 120 -H @- \\
@@ -31,6 +38,24 @@ export default class Dictate extends View {
     this.message = "";
     this.run = 0;
     if (checking()) return;
+    // The bars: what the recording added since the last look, a bar per 50 ms.
+    cx.timer.every(100, (cx) => {
+      if (this.state !== "recording" || !this.wav) return;
+      const id = this.run;
+      if (this.reading) return;
+      this.reading = true;
+      cx.spawn(async (cx) => {
+        try {
+          const r = await exec("sh", ["-c", LEVELS, "_", this.wav, String(this.offset)]);
+          const [vals, off] = r.stdout.split("\n");
+          if (this.run !== id) return;
+          this.offset = Number(off) || this.offset;
+          for (const v of vals.trim().split(/\s+/).filter(Boolean)) this.levels.push(Math.min(1, Math.sqrt(Number(v)) * 3.2));
+          if (this.levels.length > BARS) this.levels.splice(0, this.levels.length - BARS);
+          cx.notify();
+        } catch {} finally { this.reading = false; }
+      });
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -46,7 +71,7 @@ export default class Dictate extends View {
     this.target = focused()?.terminal ?? null;
     this.wav = `/tmp/herdr-dictate-${stamp}.wav`;
     this.pid = `/tmp/herdr-dictate-${stamp}.pid`;
-    this.state = "recording"; this.message = "";
+    this.state = "recording"; this.message = ""; this.levels = []; this.offset = 44;
     this.recording = exec("sh", ["-c", RECORD, "_", this.pid, this.wav], { timeout: (MAX_SECONDS + 20) * 1000 });
     // Hit the limit on its own: transcribe what there is.
     cx.spawn(async (cx) => {
@@ -119,17 +144,27 @@ export default class Dictate extends View {
   async close() { await this.kill(); }
 
   render() {
-    if (this.state === "idle") return div();
     const t = theme();
-    const pill = h_flex().id("dictate").h(30).px(12).gap(8).items_center().text_size(12.5).text_color(t.foreground);
-    const x = div().id("dictate-x").size(20).flex().items_center().justify_center().rounded(5).text_color(t.dim).cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { this.cancel(cx); cx.notify(); }).child("✕");
-    if (this.state === "recording")
-      return pill.child(div().size(9).rounded(5).bg(t.blocked).loop("opacity", { from: 0.3, to: 1, period: 900 }))
-        .child("Слухаю…").child(div().text_color(t.dim).child("F5 — готово")).child(x);
+    const bar = h_flex().id("dictate").size_full().pl(10).pr(12).gap(8).items_center().justify_end().bg(t.chrome).border_t(1).border_color(t.border)
+      .text_size(11.8).text_color(t.muted);
+    const button = (id, child, tip, action) => h_flex().id(id).h(20).px(6).gap(5).rounded(5).items_center().cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { action(cx); cx.notify(); }).child(child);
+    const mic = (color) => svg("mods/dictate/mic.svg").size(13).text_color(color);
+    if (this.state === "recording") {
+      // Newest on the right, padded with flat bars until there are enough.
+      const lv = [...Array(Math.max(0, BARS - this.levels.length)).fill(0), ...this.levels];
+      return bar
+        .child(h_flex().h(18).gap(2).items_center().children(lv.map((v) => div().w(2).h(Math.max(2, Math.round(v * 16))).rounded(1).bg(t.foreground))))
+        .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child("Готово"), "Розпізнати й вставити (F5)", (cx) => this.stop(cx)))
+        .child(button("dictate-x", "✕", "Скасувати (Shift-F5)", (cx) => this.cancel(cx)));
+    }
     if (this.state === "transcribing")
-      return pill.child(svg("mods/wb-tabs/icons/spinner.svg").size(13).text_color(t.accent).spin(900)).child("Розпізнаю…");
-    return pill.max_w(520).child(div().size(9).rounded(5).bg(t.blocked)).child(div().truncate().child(this.message)).child(x);
+      return bar.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).text_color(t.accent).spin(900)).child(div().text_color(t.foreground).child("Розпізнаю…"));
+    if (this.state === "error")
+      return bar.child(div().size(7).rounded(4).flex_none().bg(t.blocked)).child(div().min_w(0).truncate().text_color(t.blocked).child(this.message))
+        .child(button("dictate-x", "✕", "Закрити", (cx) => { this.state = "idle"; }));
+    return bar.child(button("dictate-start", h_flex().gap(5).items_center().child(mic(t.muted)).child("Диктувати").child(div().text_color(t.dim).child("F5")),
+      "Голосовий набір у термінал (OpenAI). F5 — почати / закінчити", (cx) => this.start(cx)));
   }
 }
