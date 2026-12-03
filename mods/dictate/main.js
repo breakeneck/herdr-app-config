@@ -130,15 +130,17 @@ export default class Dictate extends View {
     });
   }
 
+  // pbcopy/pbpaste get a UTF-8 locale: Herdr's exec has none, and they'd read the bytes as Mac Roman
+  // (Харе → –•–∞—Ä–µ).
   // Through the clipboard, which terminal.paste reads (bracketed paste, any machine); the person's
   // text clipboard is put back after.
   async paste(text, target) {
-    const before = await exec("pbpaste").catch(() => null);
-    await exec("sh", ["-c", `printf %s "$1" | pbcopy`, "_", text]);
+    const before = await exec("sh", ["-c", `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbpaste`]).catch(() => null);
+    await exec("sh", ["-c", `printf %s "$1" | LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy`, "_", text]);
     if (target) run("pane.focus", { terminal: target });
     run("terminal.paste", {});
     await exec("sleep", ["0.6"]);
-    if (before?.stdout) await exec("sh", ["-c", `printf %s "$1" | pbcopy`, "_", before.stdout]);
+    if (before?.stdout) await exec("sh", ["-c", `printf %s "$1" | LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy`, "_", before.stdout]);
   }
 
   async close() { await this.kill(); }
