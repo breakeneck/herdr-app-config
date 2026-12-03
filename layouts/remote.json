@@ -190,31 +190,14 @@
           "gap": 8
         },
         {
-          "id": "status-row",
-          "type": "row",
+          "id": "status",
+          "type": "block",
+          "content": {
+            "mod": "wb-status"
+          },
           "size": {
             "px": 28
-          },
-          "resizable": false,
-          "children": [
-            {
-              "id": "status",
-              "type": "block",
-              "content": {
-                "mod": "workspace-status"
-              }
-            },
-            {
-              "id": "dictate",
-              "type": "block",
-              "content": {
-                "mod": "dictate"
-              },
-              "size": {
-                "px": 330
-              }
-            }
-          ]
+          }
         },
         {
           "id": "prs-host",

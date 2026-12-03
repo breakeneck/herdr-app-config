@@ -1,12 +1,13 @@
 // Voice typing into Herdr's terminals through OpenAI, local and remote alike.
-// F5 (dictate.toggle) starts recording the Mac's microphone (sox `rec`), F5 again stops it: the
+// F5 (wb-status.toggle) starts recording the Mac's microphone (sox `rec`), F5 again stops it: the
 // audio goes to OpenAI's transcription API and the text is pasted into the terminal that had
 // the keyboard when recording started (terminal.paste: works for terminals on other machines
-// too), without Enter. Shift-F5 (dictate.cancel) or the pill's ✕ drops the recording.
+// too), without Enter. Shift-F5 (wb-status.cancel) or the pill's ✕ drops the recording.
 // The key: ~/.config/herdr-dictate/openai_key (outside this repo). Optional
 // ~/.config/herdr-dictate/config.json: { "model", "language", "prompt" }.
-// Lives in the status bar (a block beside workspace-status): a mic button when idle; while recording,
-// level bars that scroll in from the right (read from the growing WAV), like the ChatGPT composer.
+// The status bar (wb-status) extends this class and puts dictateView() right after its agent count:
+// a mic button when idle; while recording, level bars that scroll in from the right (read from the
+// growing WAV), like the ChatGPT composer. Keys: wb-status.toggle (F5), wb-status.cancel (Shift-F5).
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { nextCommand, exec, run, focused, theme, home, readTextFile, checking } from "herdr";
@@ -145,14 +146,12 @@ export default class Dictate extends View {
 
   async close() { await this.kill(); }
 
-  render() {
-    const t = theme();
-    const bar = h_flex().id("dictate").size_full().pl(10).pr(12).gap(8).items_center().justify_end().bg(t.chrome).border_t(1).border_color(t.border)
-      .text_size(11.8).text_color(t.muted);
+  dictateView(t) {
+    const bar = h_flex().id("dictate").gap(8).items_center().flex_shrink(1).min_w(0);
     const button = (id, child, tip, action) => h_flex().id(id).h(20).px(6).gap(5).rounded(5).items_center().cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { action(cx); cx.notify(); }).child(child);
-    const mic = (color) => svg("mods/dictate/mic.svg").size(13).text_color(color);
+    const mic = (color) => svg("mods/wb-status/mic.svg").size(13).text_color(color);
     if (this.state === "recording") {
       // Newest on the right, padded with flat bars until there are enough.
       const lv = [...Array(Math.max(0, BARS - this.levels.length)).fill(0), ...this.levels];
