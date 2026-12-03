@@ -229,5 +229,15 @@
   "traffic_lights": [
     12,
     16
+  ],
+  "floating": [
+    {
+      "id": "dictate",
+      "content": {
+        "mod": "dictate"
+      },
+      "edge": "bottom",
+      "align": "center"
+    }
   ]
 }
