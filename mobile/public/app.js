@@ -361,7 +361,7 @@ function openTerm(addr) {
   <div class="conn" id="conn">Disconnected. Tap to reconnect.</div>
   <div id="xt"></div>
   <div class="keys"><button id="kusage" hidden>Usage</button><button data-k="esc">Esc</button><button data-k="tab">Tab</button><button id="kctrl">Ctrl</button><button data-k="ctrlc">^C</button><button id="kpaste">Paste</button><button data-k="enter">Enter</button></div>
-  <div class="sendbox"><button class="micbtn attbtn" id="attbtn" aria-label="Attach image" title="Attach image">${I_CLIP}</button><input type="file" id="attfile" accept="image/*" multiple hidden><div class="sendwrap"><div id="sendtxt" class="ta" contenteditable="true" role="textbox" aria-multiline="true" data-ph="Reply (pasted + Enter)"></div><canvas id="wave" class="wave"></canvas><span class="wavemsg">Transcribing…</span></div><div class="sbtns"><button class="micbtn" id="micbtn" hidden aria-label="Dictate" title="Dictate">${I_MIC}</button><input type="file" id="micfile" accept="audio/*" capture hidden><button class="primary sendbtn" id="sendbtn" aria-label="Send" title="Send">${I_SEND}</button></div></div></div>`;
+  <div class="sendbox"><button class="micbtn attbtn" id="attbtn" aria-label="Attach file" title="Attach file">${I_CLIP}</button><input type="file" id="attfile" multiple hidden><div class="sendwrap"><div id="sendtxt" class="ta" contenteditable="true" role="textbox" aria-multiline="true" data-ph="Reply (pasted + Enter)"></div><canvas id="wave" class="wave"></canvas><span class="wavemsg">Transcribing…</span></div><div class="sbtns"><button class="micbtn" id="micbtn" hidden aria-label="Dictate" title="Dictate">${I_MIC}</button><input type="file" id="micfile" accept="audio/*" capture hidden><button class="primary sendbtn" id="sendbtn" aria-label="Send" title="Send">${I_SEND}</button></div></div></div>`;
   termHead();
   $('#back').onclick = () => (location.hash = backHash);
   term = new Terminal({ fontSize: 12.5, fontFamily: 'ui-monospace, Menlo, "DejaVu Sans Mono", monospace', theme: isLight() ? XT_LIGHT : XT_DARK, scrollback: 3000, cursorBlink: false, allowProposedApi: true });
@@ -497,7 +497,7 @@ function setupReplyBox(el) {
     const t = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
     if (t) document.execCommand('insertText', false, t);
   });
-  el.addEventListener('drop', (e) => { const imgs = images(e.dataTransfer); if (imgs.length) { e.preventDefault(); imgs.forEach(uploadImage); } });
+  el.addEventListener('drop', (e) => { const fs = [...((e.dataTransfer && e.dataTransfer.files) || [])]; if (fs.length) { e.preventDefault(); fs.forEach(uploadImage); } });
   // Anything rich that still lands inside (a keyboard's image, formatted text) is turned back into plain text.
   el.addEventListener('input', () => {
     for (const img of el.querySelectorAll('img')) { const src = img.src; img.remove(); if (src) fetch(src).then((r) => r.blob()).then(uploadImage, () => toast('Could not read the image')); }
@@ -512,7 +512,10 @@ let uploads = 0;
 async function uploadImage(blob) {
   const b = $('#attbtn'); uploads++; b && b.classList.add('busy');
   let j;
-  try { const r = await fetch('/api/upload', { method: 'POST', headers: { 'content-type': blob.type || 'image/png' }, body: blob }); j = await r.json().catch(() => ({ error: 'HTTP ' + r.status })); }
+  // a picked file keeps its name (X-Filename); a pasted image without one is saved as img-....png
+  const headers = { 'content-type': blob.type || (blob.name ? 'application/octet-stream' : 'image/png') };
+  if (blob.name) headers['x-filename'] = encodeURIComponent(blob.name);
+  try { const r = await fetch('/api/upload', { method: 'POST', headers, body: blob }); j = await r.json().catch(() => ({ error: 'HTTP ' + r.status })); }
   catch (e) { j = { error: e.message }; }
   if (--uploads === 0 && b) b.classList.remove('busy');
   if (j.error || !j.path) return toast(j.error || 'Upload failed');

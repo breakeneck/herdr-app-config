@@ -501,22 +501,27 @@ async function handleApi(req, res, url) {
     return send(res, 200, { ok: true });
   }
   if (p === '/api/upload') {
-    // An image for an agent (pasted or picked on the phone): the raw file is the body. It is saved under
+    // A file for an agent (an image pasted or picked on the phone, or any document: .md, .txt, .pdf...):
+    // the raw file is the body, its name in X-Filename (URI-encoded). It is saved under
     // ~/.cache/herdr-mobile/uploads and the answer is its path, which goes into the reply text
-    // (Claude Code and Codex read an image from a path in the prompt). Files older than 7 days are removed.
+    // (Claude Code and Codex read a file from a path in the prompt). Files older than 7 days are removed.
     if (req.method !== 'POST') return send(res, 405, { error: 'POST required' });
     const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/bmp': 'bmp' }[type];
-    if (!ext) return send(res, 415, { error: 'Not an image: ' + (type || 'unknown type') });
+    let given = ''; try { given = decodeURIComponent(String(req.headers['x-filename'] || '')); } catch {}
+    // a safe name: no folders, no spaces (the path goes into the prompt text as one word)
+    given = path.basename(given).replace(/[^\p{L}\p{N}_.\-]+/gu, '_').replace(/^[._]+/, '').slice(-80);
+    if (!given && !ext) given = 'file.bin';
     const chunks = []; let size = 0, big = false;
     await new Promise((ok) => { req.on('data', (d) => { size += d.length; if (size > 30e6) big = true; else chunks.push(d); }); req.on('end', ok); req.on('error', ok); });
-    if (big) return send(res, 413, { error: 'Image too large (30 MB max)' });
-    if (!size) return send(res, 400, { error: 'Empty image' });
+    if (big) return send(res, 413, { error: 'File too large (30 MB max)' });
+    if (!size) return send(res, 400, { error: 'Empty file' });
     const dir = path.join(HOME, '.cache', 'herdr-mobile', 'uploads');
     fs.mkdirSync(dir, { recursive: true });
     try { const old = Date.now() - 7 * 864e5; for (const f of fs.readdirSync(dir)) { const fp = path.join(dir, f); if (fs.statSync(fp).mtimeMs < old) fs.unlinkSync(fp); } } catch {}
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
-    const file = path.join(dir, `img-${stamp}-${crypto.randomBytes(3).toString('hex')}.${ext}`);
+    const tag = `${stamp}-${crypto.randomBytes(3).toString('hex')}`;
+    const file = path.join(dir, given ? `${tag}-${given}` : `img-${tag}.${ext}`);
     fs.writeFileSync(file, Buffer.concat(chunks), { mode: 0o600 });
     return send(res, 200, { path: file });
   }
