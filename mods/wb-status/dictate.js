@@ -2,14 +2,14 @@
 // F5 (wb-status.press): a short press starts recording the Mac's microphone (sox `rec`), F5 again stops it: the
 // audio goes to OpenAI's transcription API and the text is pasted into the terminal that had
 // the keyboard when recording started (terminal.paste: works for terminals on other machines
-// too), without Enter. A long F5 press (held over LONG ms) or F6 (wb-status.hold) is push-to-talk: it listens while held (the status
+// too), without Enter. A long F5 press (held over LONG ms) is push-to-talk: it listens while held (the status
 // bar takes the keyboard to see the release), and on release transcribes, pastes and presses Enter
 // (hc keys). Shift-F5 (wb-status.cancel) or the pill's ✕ drops the recording.
 // The key: ~/.config/herdr-dictate/openai_key (outside this repo). Optional
 // ~/.config/herdr-dictate/config.json: { "model", "language", "prompt" }.
 // The status bar (wb-status) extends this class and puts dictateView() right after its agent count:
 // a mic button when idle; while recording, level bars that scroll in from the right (read from the
-// growing WAV), like the ChatGPT composer. Keys: wb-status.press (F5), wb-status.hold (F6), wb-status.cancel (Shift-F5);
+// growing WAV), like the ChatGPT composer. Keys: wb-status.press (F5), wb-status.cancel (F6, Shift-F5; also drops a running transcription);
 // wb-status.toggle starts / stops without the press logic.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -208,14 +208,15 @@ done`, "_", this.pid, this.wav ?? "/nonexistent"], { timeout: 5000 }).catch(() =
       return bar
         .child(h_flex().h(18).gap(2).items_center().children(lv.map((v) => div().w(2).h(Math.max(2, Math.round(v * 16))).rounded(1).bg(t.foreground))))
         .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child(this.mode === "toggle" ? "F5 — готово" : `Відпусти ${this.mode === "hold" ? "F6" : "F5"} — надіслати`), this.mode === "toggle" ? "Розпізнати й вставити, без Enter (F5)" : "Розпізнати, вставити й натиснути Enter", (cx) => this.stop(cx)))
-        .child(button("dictate-x", "✕", "Скасувати (Shift-F5)", (cx) => this.cancel(cx)));
+        .child(button("dictate-x", "✕", "Скасувати (F6)", (cx) => this.cancel(cx)));
     }
     if (this.state === "transcribing")
-      return bar.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).text_color(t.accent).spin(900)).child(div().text_color(t.foreground).child("Розпізнаю…"));
+      return bar.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).text_color(t.accent).spin(900)).child(div().text_color(t.foreground).child("Розпізнаю…"))
+        .child(button("dictate-x", "✕", "Скасувати, нічого не вставляти (F6)", (cx) => this.cancel(cx)));
     if (this.state === "error")
       return bar.child(div().size(7).rounded(4).flex_none().bg(t.blocked)).child(div().min_w(0).truncate().text_color(t.blocked).child(this.message))
         .child(button("dictate-x", "✕", "Закрити", (cx) => { this.state = "idle"; }));
     return bar.child(button("dictate-start", h_flex().gap(5).items_center().child(mic(t.muted)).child("Диктувати").child(div().text_color(t.dim).child("F5")),
-      "Голосовий набір у термінал (OpenAI). F5 коротко — почати, F5 ще раз — вставити без Enter; F5 (або F6) тримати — слухає, відпустив — вставити й Enter", (cx) => this.start(cx)));
+      "Голосовий набір у термінал (OpenAI). F5 коротко — почати, F5 ще раз — вставити без Enter; F5 тримати — слухає, відпустив — вставити й Enter; F6 — скасувати", (cx) => this.start(cx)));
   }
 }
