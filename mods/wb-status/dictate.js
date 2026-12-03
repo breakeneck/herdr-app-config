@@ -208,11 +208,11 @@ done`, "_", this.pid, this.wav ?? "/nonexistent"], { timeout: 5000 }).catch(() =
       return bar
         .child(h_flex().h(18).gap(2).items_center().children(lv.map((v) => div().w(2).h(Math.max(2, Math.round(v * 16))).rounded(1).bg(t.foreground))))
         .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child(this.mode === "toggle" ? "F5 — готово" : `Відпусти ${this.mode === "hold" ? "F6" : "F5"} — надіслати`), this.mode === "toggle" ? "Розпізнати й вставити, без Enter (F5)" : "Розпізнати, вставити й натиснути Enter", (cx) => this.stop(cx)))
-        .child(button("dictate-x", "✕", "Скасувати (F6)", (cx) => this.cancel(cx)));
+        .child(button("dictate-x", "F6 — скасувати ✕", "Скасувати запис", (cx) => this.cancel(cx)));
     }
     if (this.state === "transcribing")
       return bar.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).text_color(t.accent).spin(900)).child(div().text_color(t.foreground).child("Розпізнаю…"))
-        .child(button("dictate-x", "✕", "Скасувати, нічого не вставляти (F6)", (cx) => this.cancel(cx)));
+        .child(button("dictate-x", "F6 — скасувати ✕", "Скасувати, нічого не вставляти", (cx) => this.cancel(cx)));
     if (this.state === "error")
       return bar.child(div().size(7).rounded(4).flex_none().bg(t.blocked)).child(div().min_w(0).truncate().text_color(t.blocked).child(this.message))
         .child(button("dictate-x", "✕", "Закрити", (cx) => { this.state = "idle"; }));
