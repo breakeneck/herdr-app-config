@@ -356,3 +356,6 @@ button.sonnetbtn{border-color:var(--sonnet);color:var(--sonnet)}
 .sendbox.rec .sendbtn .ico{transform:rotate(-45deg)}
 .sendbox.rec .sendbtn:not(.busy){animation:sendpulse 1.2s ease-in-out infinite}
 @keyframes sendpulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 60%,transparent);filter:brightness(1)}50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--accent) 0%,transparent);filter:brightness(1.25)}}
+
+/* A Claude session's spend ($22), after the name: quiet, like the desktop tabs. */
+.cost { margin-left: 6px; font-size: 0.85em; font-weight: 400; opacity: 0.6; white-space: nowrap; }

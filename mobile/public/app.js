@@ -51,6 +51,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && ws
 const spaceById = (id) => state.spaces.find((s) => s.id === id);
 const dot = (s, open) => `<span class="dot ${s || (open ? 'open' : '')}"></span>`;
 // Unread: an agent finished while nobody looked (status "done"); opening its terminal reads it.
+// Dollars a Claude session has cost so far, whole (spec ../specs/agent-costs.md); hidden below $0.50.
+const costTag = (c) => c >= 0.5 ? `<span class="cost" title="Spent in this Claude session (API prices)">$${Math.round(c)}</span>` : '';
 const udot = (n) => n > 0 ? `<span class="udot" title="${n} unread result${n > 1 ? 's' : ''}"></span>` : '';
 const gitLine = (g) => g ? `<span class="git"><b>${esc(g.branch)}</b>${g.ahead ? ` ↑${g.ahead}` : ''}${g.behind ? ` ↓${g.behind}` : ''}${g.dirty ? ' <span class="dirty">●</span>' : ''}</span>` : '';
 
@@ -107,8 +109,8 @@ function tabsHtml(spaces) {
       const many = t.terminals.length > 1;
       if (many) h += `<div class="tabline"><span>${esc(named ? t.name : 'Tab ' + t.index)}${udot(t.unread)}</span>${x}</div>`;
       for (const r of t.terminals) {
-        const title = !many && named ? t.name : (r.app || r.program || r.address);
-        h += `<div class="trow${many ? ' in' : ''}" data-go="/t/${esc(r.address)}">${dot(r.status)}<div class="main"><div class="name${r.status === 'done' ? ' unread' : ''}">${esc(title)} ${modelTag(r)}${udot(r.status === 'done' ? 1 : 0)} <span class="addr">${esc(r.address)}</span></div><div class="sub">${esc(r.msg || r.title || '')}</div></div>${!many ? x : ''}</div>`;
+        const title = (!many && named ? t.name : (r.app || r.program || r.address)).replace(/^Claude Code\b/, 'Claude');
+        h += `<div class="trow${many ? ' in' : ''}" data-go="/t/${esc(r.address)}">${dot(r.status)}<div class="main"><div class="name${r.status === 'done' ? ' unread' : ''}">${esc(title)} ${modelTag(r)}${costTag(r.cost)}${udot(r.status === 'done' ? 1 : 0)} <span class="addr">${esc(r.address)}</span></div><div class="sub">${esc(r.ask || r.msg || r.title || '')}</div></div>${!many ? x : ''}</div>`;
       }
       if (!t.terminals.length) h += `<div class="trow">${dot(t.status)}<div class="main"><div class="name">${esc(named ? t.name : 'Tab ' + t.index)}</div><div class="sub">no terminals</div></div>${x}</div>`;
     }
@@ -347,9 +349,9 @@ function findOwner(addr) {
 function termHead() {
   const ts = $('#ts'), h = $('#thead'); if (!ts || !h) return;
   const info = state.spaces.flatMap((s) => s.tabs.flatMap((t) => t.terminals)).find((x) => x.address === tAddr);
-  // Second line: the chat's title, as in the list (the agent's status message, else the terminal title).
-  const sub = info ? info.msg || info.title || '' : '';
-  const f = modelFamily(info), html = `<span class="tl1">${esc(info ? (info.app || info.program) + ' ' : '')}${modelTag(info)} <span class="sub">${esc(tAddr)}</span></span>${sub ? `<span class="tl2">${esc(sub)}</span>` : ''}`;
+  // Second line: what you last asked it (Claude), else the agent's status message, else the terminal title.
+  const sub = info ? info.ask || info.msg || info.title || '' : '';
+  const f = modelFamily(info), html = `<span class="tl1">${esc(info ? (info.app || info.program) + ' ' : '')}${modelTag(info)}${costTag(info && info.cost)} <span class="sub">${esc(tAddr)}</span></span>${sub ? `<span class="tl2">${esc(sub)}</span>` : ''}`;
   if (h.innerHTML !== html) h.innerHTML = html;
   const ub = $('#kusage'); if (ub) ub.hidden = !(info && (info.app === 'claude-code' || info.model));
   ts.className = 'termscreen' + (f ? ' m-' + f : '');

@@ -62,6 +62,8 @@ def scan(f):
             if isinstance(c, list): c = " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
             c = (c or "").strip()
             if not c or c.startswith("<") or c.startswith("[Request interrupted") or "<task-notification>" in c: continue
+            if c.startswith("This session is being continued"): continue   # a compaction summary, not you
+            c = re.sub(r"<[^>]+>", " ", c)
             prompt = " ".join(c.split())[:200]; req = 0.0
     for s in glob.glob(f[:-6] + "/subagents/*.jsonl"):
         sub = set()

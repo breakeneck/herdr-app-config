@@ -28,7 +28,7 @@ const initial = (name) => esc((String(name || '?').replace(/^[^A-Za-z0-9]+/, '')
 const tile = (name) => `<span class="tile" style="background:${colorOf(name)}">${initial(name)}</span>`;
 const short = (p) => String(p || '').replace(/^\/home\/[^/]+/, '~');
 const isAgent = (x) => x && (x.app || /claude|codex|gemini|aider|opencode/i.test(x.program || ''));
-const progName = (x) => !x ? '' : x.app === 'claude-code' || /claude/i.test(x.program) ? 'Claude Code' : x.app || x.program || x.address;
+const progName = (x) => !x ? '' : x.app === 'claude-code' || /claude/i.test(x.program) ? 'Claude' : x.app || x.program || x.address;
 const statusMark = (s) => s === 'working' ? '<span class="spin"></span>' : s === 'blocked' || s === 'done' ? `<span class="dot ${s}"></span>` : '';
 const I_TERM = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>';
 const I_AGENT = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg>';
@@ -114,8 +114,8 @@ function tabsBarHtml(spaces, act) {
   let h = p && p.git ? `<button class="pill-btn" data-act="wbranch" title="Branches">${I_BRANCH}${esc(p.git.branch)}${p.git.dirty ? ' <span class="dirty">●</span>' : ''}</button>` : '';
   for (const s of spaces) for (const t of s.tabs) {
     const first = t.terminals.find(isAgent) || t.terminals[0];
-    const name = t.name || (isAgent(first) ? progName(first) : String(t.index));
-    h += `<div class="tpill${act && act.t.id === t.id ? ' on' : ''}${isAgent(first) && ['fable', 'sonnet'].includes(modelFamily(first)) ? ' m-' + modelFamily(first) : ''}" data-act="wtab" data-t="${esc(t.id)}">${isAgent(first) ? I_AGENT : I_TERM}<span>${esc(name)}</span>${isAgent(first) && !new RegExp(modelFamily(first) || '^$', 'i').test(name) ? modelTag(first) : ''}${udot(t.unread)}${statusMark(t.status)}<button class="x" data-act="closetab" data-s="${esc(s.id)}" data-t="${esc(t.id)}" title="Close tab">×</button></div>`;
+    const name = (t.name || (isAgent(first) ? progName(first) : String(t.index))).replace(/^Claude Code\b/, 'Claude');
+    h += `<div class="tpill${act && act.t.id === t.id ? ' on' : ''}${isAgent(first) && ['fable', 'sonnet'].includes(modelFamily(first)) ? ' m-' + modelFamily(first) : ''}" data-act="wtab" data-t="${esc(t.id)}">${isAgent(first) ? I_AGENT : I_TERM}<span>${esc(name)}</span>${isAgent(first) && !new RegExp(modelFamily(first) || '^$', 'i').test(name) ? modelTag(first) : ''}${costTag(t.terminals.reduce((n, x) => n + (x.cost || 0), 0))}${udot(t.unread)}${statusMark(t.status)}<button class="x" data-act="closetab" data-s="${esc(s.id)}" data-t="${esc(t.id)}" title="Close tab">×</button></div>`;
   }
   h += '<span class="flex"></span>';
   if (p) h += `<div class="newwrap"><button class="ghost" data-act="wnew" title="New tab">＋</button><div class="newmenu" id="newmenu"><div data-act="new" data-kind="claude">${I_AGENT} Claude Code</div><div data-act="new" data-kind="fable">${I_AGENT} Claude Code · <span class="mtag fable">Fable</span></div><div data-act="new" data-kind="sonnet">${I_AGENT} Claude Code · <span class="mtag sonnet">Sonnet</span></div><div data-act="new" data-kind="shell">${I_TERM} Shell</div></div></div>`;
@@ -130,7 +130,7 @@ function layoutHtml(n) {
   return `<div class="tcard" style="${grow}" data-addr="${esc(n.t)}"><div class="chead"></div><div class="cbody"></div></div>`;
 }
 function cardHead(x) {
-  return `${isAgent(x) ? I_AGENT : I_TERM}<b>${esc(progName(x))}</b>${modelTag(x)}<span class="cwd">${esc(short(x.cwd))}</span><span class="flex"></span><span class="sub">${esc(x.msg || '')}</span>${statusMark(x.status)}<span class="addr">${esc(x.address)}</span>`;
+  return `${isAgent(x) ? I_AGENT : I_TERM}<b>${esc(progName(x))}</b>${modelTag(x)}<span class="cwd">${esc(short(x.cwd))}</span>${costTag(x.cost)}<span class="flex"></span><span class="sub">${esc(x.ask || x.msg || '')}</span>${statusMark(x.status)}<span class="addr">${esc(x.address)}</span>`;
 }
 function statusHtml(p, spaces) {
   const terms = state.spaces.flatMap((s) => s.tabs.flatMap((t) => t.terminals)), agents = terms.filter(isAgent);

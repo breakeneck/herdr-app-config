@@ -10,6 +10,7 @@ const { spawn, execFile } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { WebSocketServer } = require('ws');
 const pty = require('node-pty');
+const { sessionCost } = require('./lib/cost');
 
 const clients = new Set();
 const PORT = +process.env.PORT || 7681;
@@ -53,6 +54,21 @@ const worst = (a, b) => ((RANK[b] || 0) > (RANK[a] || 0) ? b : a);
 // events.subscribe turns a connection into a stream (it ignores further requests),
 // so one long-lived child streams events and a second one answers requests.
 let terminals = [], doc = null, refreshTimer = null;
+// Claude Code sessions: address -> { prompt, req, total } (lib/cost.js, spec ../specs/agent-costs.md).
+const costs = new Map();
+function refreshCosts() {
+  let changed = false;
+  for (const t of terminals) {
+    const pid = t.foreground && t.foreground.pid;
+    const claude = (t.status && t.status.app) === 'claude-code' || ((t.foreground && t.foreground.argv) || []).some((a) => /(^|\/)claude$/.test(a));
+    let info = null;
+    if (claude && pid) { try { info = sessionCost(pid); } catch {} }
+    const before = JSON.stringify(costs.get(t.address) || null);
+    if (info) costs.set(t.address, info); else costs.delete(t.address);
+    if (JSON.stringify(info) !== before) changed = true;
+  }
+  if (changed) scheduleRebuild();
+}
 
 function conn(onMsg, onReady) {
   const c = { child: null, pending: new Map(), nextId: 1 };
@@ -159,6 +175,8 @@ async function pollGit() {
   scheduleRebuild();
 }
 setInterval(() => { if (clients.size) pollGit(); }, 10000);
+let costAt = 0;
+setInterval(() => { if (clients.size && Date.now() - costAt > 45000) { costAt = Date.now(); refreshCosts(); } }, 5000);
 // Working-tree changes, same rules as the desktop Changes mod (defaults/mods/changes in herdr-app).
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie).
 const GIT_READ = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'diff.autoRefreshIndex=false'];
@@ -248,7 +266,7 @@ function buildState() {
         if (st === 'done' && seen.has(t.address)) st = 'idle';
         tstatus = worst(tstatus, st);
         any = true;
-        return { address: t.address, title: t.title || '', program: (t.foreground && t.foreground.name) || (t.argv && t.argv[0]) || '', app: (t.status && t.status.app) || '', model: modelOf(t), status: st || 'idle', msg: (t.status && t.status.msg) || '', cwd: t.cwd, cols: t.cols, rows: t.rows };
+        return { address: t.address, title: t.title || '', program: (t.foreground && t.foreground.name) || (t.argv && t.argv[0]) || '', app: (t.status && t.status.app) || '', model: modelOf(t), cost: (costs.get(t.address) || {}).total || 0, req: (costs.get(t.address) || {}).req || 0, ask: (costs.get(t.address) || {}).prompt || '', status: st || 'idle', msg: (t.status && t.status.msg) || '', cwd: t.cwd, cols: t.cols, rows: t.rows };
       });
       status = worst(status, tstatus);
       const unread = terms.filter((x) => x.status === 'done').length; // finished while nobody looked
@@ -720,6 +738,7 @@ server.on('upgrade', onUpgrade);
 if (httpsServer) httpsServer.on('upgrade', onUpgrade);
 function onEvents(ws) {
   clients.add(ws);
+  if (Date.now() - costAt > 15000) { costAt = Date.now(); setImmediate(refreshCosts); } // costs right away for a new viewer
   ws.isAlive = true; ws.on('pong', () => { ws.isAlive = true; });
   ws.send(JSON.stringify(stateObj));
   if (clients.size === 1) pollGit();
