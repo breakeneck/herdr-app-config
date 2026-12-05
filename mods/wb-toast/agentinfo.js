@@ -43,8 +43,10 @@ def by_pid(pid):
         found = glob.glob(f"{os.path.dirname(os.path.dirname(sf))}/projects/*/{sid}.jsonl")
         return found[0] if found else ""   # "": a new session, nothing written yet
     return None
+# One reply is written as several rows (one per content block) with the same
+# message id, each repeating its usage: count every message once.
 def scan(f):
-    total = req = 0.0; prompt = None
+    total = req = 0.0; prompt = None; seen = set()
     for line in open(f, encoding="utf-8", errors="replace"):
         if '"usage"' not in line and '"user"' not in line: continue
         try: o = json.loads(line)
@@ -52,6 +54,8 @@ def scan(f):
         t = o.get("type")
         if t == "assistant":
             m = o.get("message") or {}; u = m.get("usage")
+            if m.get("id") in seen: continue
+            if m.get("id"): seen.add(m["id"])
             if isinstance(u, dict): c = cost(u, m.get("model")); total += c; req += c
         elif t == "user" and not o.get("isMeta") and not o.get("isSidechain"):
             c = (o.get("message") or {}).get("content")
@@ -60,11 +64,14 @@ def scan(f):
             if not c or c.startswith("<") or c.startswith("[Request interrupted") or "<task-notification>" in c: continue
             prompt = " ".join(c.split())[:200]; req = 0.0
     for s in glob.glob(f[:-6] + "/subagents/*.jsonl"):
+        sub = set()
         for line in open(s, encoding="utf-8", errors="replace"):
             if '"usage"' not in line: continue
             try: o = json.loads(line)
             except Exception: continue
             m = o.get("message") or {}
+            if m.get("id") in sub: continue
+            if m.get("id"): sub.add(m["id"])
             if o.get("type") == "assistant" and isinstance(m.get("usage"), dict): total += cost(m["usage"], m.get("model"))
     return {"prompt": prompt, "req": round(req, 4), "total": round(total, 4)}
 out = {}
