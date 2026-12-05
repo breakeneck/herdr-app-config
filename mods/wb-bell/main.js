@@ -35,14 +35,16 @@ export default class Bell extends View {
         .when(list.length === 0, (el) => el.child(div().p(14).text_color(t.dim).child("Усе прочитано")))
         .children(list.map((a) => {
           const blocked = a.status === "blocked";
-          const where = [a.space_name, a.tab_name || `таб ${a.tab_index + 1}`].filter(Boolean).join(" · ");
+          const job = (a.pane_name || a.title || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || a.tab_name || `таб ${a.tab_index + 1}`;
           return h_flex().id(`bell-${a.address}`).h(ROW).px(12).gap(10).items_center().cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click(() => { close(); run("agent.focus", { terminal: a.address }); })
             .child(div().size(8).rounded(4).flex_none().bg(blocked ? t.blocked : t.done))
             .child(v_flex().flex_1().min_w(0)
-              .child(div().truncate().text_color(t.foreground).child(`${a.program?.name ?? a.app ?? "Agent"} ${blocked ? "чекає на тебе" : "завершив"}`))
-              .child(div().truncate().text_size(11.5).text_color(t.muted).child(where || a.title || a.address)))
+              .child(h_flex().gap(6).min_w(0)
+                .child(div().truncate().font_semibold().text_color(t.foreground).child(a.space_name || "Проєкт"))
+                .child(div().flex_none().text_size(11.5).text_color(blocked ? t.blocked : t.muted).child(blocked ? "чекає на тебе" : "завершив")))
+              .child(div().truncate().text_size(11.5).text_color(t.muted).child(job)))
             .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(a.since)));
         })));
   }
