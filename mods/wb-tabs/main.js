@@ -173,7 +173,9 @@ export default class Tabs extends View {
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
       // The tag says it, so the menu's " · Fable" / " · Sonnet" suffix isn't repeated in the name.
       const spent = agents().filter(a => a.tab === c.id && this.cost[a.address] != null).reduce((n, a) => n + this.cost[a.address], 0);
-      const shown_name = hl ? name.replace(new RegExp(`\\s*·\\s*${hl}$`, "i"), "") || name : name;
+      const tag_free = hl ? name.replace(new RegExp(`\\s*·\\s*${hl}$`, "i"), "") || name : name;
+      // Short: "Claude Code · Opus" is "Claude · Opus" on a tab.
+      const shown_name = tag_free.replace(/^Claude Code\b/, "Claude");
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         // The active tab is the one that stands out: a white card (the terminals' background) with an
         // accent outline, a soft shadow and bold text; the others stay flat on the bar. Fable only adds its tag.
