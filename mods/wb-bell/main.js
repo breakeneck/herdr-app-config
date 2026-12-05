@@ -1,6 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, theme, run, props, closeOverlay } from "herdr";
+import { lastPrompt } from "./lastprompt.js";
 
 // Notifications bell: the agents that finished while you weren't looking
 // (done, the blue dots in Spaces) and the ones waiting for you (blocked).
@@ -23,6 +24,14 @@ const ago = (ms) => {
 const ROW = 46;
 
 export default class Bell extends View {
+  init(_props, cx) {
+    // Look up what was last asked of each agent, then redraw with it.
+    cx.spawn(async (cx) => {
+      await Promise.all(unread().map((a) => lastPrompt(a).job));
+      cx.notify();
+    });
+  }
+
   render() {
     const t = theme();
     const list = unread();
@@ -35,7 +44,8 @@ export default class Bell extends View {
         .when(list.length === 0, (el) => el.child(div().p(14).text_color(t.dim).child("Усе прочитано")))
         .children(list.map((a) => {
           const blocked = a.status === "blocked";
-          const job = (a.pane_name || a.title || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || a.tab_name || `таб ${a.tab_index + 1}`;
+          const asked = lastPrompt(a);
+          const job = asked.value || (a.pane_name || a.title || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || a.tab_name || `таб ${a.tab_index + 1}`;
           return h_flex().id(`bell-${a.address}`).h(ROW).px(12).gap(10).items_center().cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click(() => { close(); run("agent.focus", { terminal: a.address }); })

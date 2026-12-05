@@ -5,6 +5,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme, agents, notify, checking } from "herdr";
+import { lastPrompt } from "./lastprompt.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -25,8 +26,10 @@ const say = (a) => a ? {
 // Herdr's toast, except one about an agent that needs you (blocked) stays
 // until it's clicked or the agent stops waiting (answered anywhere).
 export default class Toast extends View {
-  init() {
+  init(_props, cx) {
     const p = props() ?? {};
+    const a = agentOf(p);
+    if (a && !checking()) cx.spawn(async (cx) => { this.asked = await lastPrompt(a).job; cx.notify(); });
     this.sticky = agentOf(p)?.status === "blocked";
     if (this.sticky && !(p.timeout >= DAY) && !checking()) {
       // Repost it with a long timeout, then step aside.
@@ -53,6 +56,7 @@ export default class Toast extends View {
       closeOverlay(p.overlay);
     }
     const about = say(agentOf(p));
+    if (about && this.asked) about.line = this.asked;
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
     const text = (value) => p.fitHeight
