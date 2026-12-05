@@ -5,7 +5,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme, agents, notify, checking } from "herdr";
-import { lastPrompt } from "./lastprompt.js";
+import { agentInfo, usd } from "./agentinfo.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -29,7 +29,7 @@ export default class Toast extends View {
   init(_props, cx) {
     const p = props() ?? {};
     const a = agentOf(p);
-    if (a && !checking()) cx.spawn(async (cx) => { this.asked = await lastPrompt(a).job; cx.notify(); });
+    if (a && !checking()) cx.spawn(async (cx) => { this.info = (await agentInfo([a]))[a.address]; cx.notify(); });
     this.sticky = agentOf(p)?.status === "blocked";
     if (this.sticky && !(p.timeout >= DAY) && !checking()) {
       // Repost it with a long timeout, then step aside.
@@ -56,7 +56,9 @@ export default class Toast extends View {
       closeOverlay(p.overlay);
     }
     const about = say(agentOf(p));
-    if (about && this.asked) about.line = this.asked;
+    if (about && this.info?.prompt) about.line = this.info.prompt;
+    // As the Telegram notices: this request / the whole session.
+    if (about && this.info?.total) about.head += ` · ${usd(this.info.req)} / ${usd(this.info.total)}`;
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
     const text = (value) => p.fitHeight

@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, theme, run, props, closeOverlay } from "herdr";
-import { lastPrompt } from "./lastprompt.js";
+import { agentInfo, usd } from "./agentinfo.js";
 
 // Notifications bell: the agents that finished while you weren't looking
 // (done, the blue dots in Spaces) and the ones waiting for you (blocked).
@@ -27,7 +27,7 @@ export default class Bell extends View {
   init(_props, cx) {
     // Look up what was last asked of each agent, then redraw with it.
     cx.spawn(async (cx) => {
-      await Promise.all(unread().map((a) => lastPrompt(a).job));
+      this.info = await agentInfo(unread());
       cx.notify();
     });
   }
@@ -44,8 +44,8 @@ export default class Bell extends View {
         .when(list.length === 0, (el) => el.child(div().p(14).text_color(t.dim).child("Усе прочитано")))
         .children(list.map((a) => {
           const blocked = a.status === "blocked";
-          const asked = lastPrompt(a);
-          const job = asked.value || (a.pane_name || a.title || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || a.tab_name || `таб ${a.tab_index + 1}`;
+          const info = this.info?.[a.address];
+          const job = info?.prompt || (a.pane_name || a.title || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || a.tab_name || `таб ${a.tab_index + 1}`;
           return h_flex().id(`bell-${a.address}`).h(ROW).px(12).gap(10).items_center().cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click(() => { close(); run("agent.focus", { terminal: a.address }); })
@@ -55,7 +55,9 @@ export default class Bell extends View {
                 .child(div().truncate().font_semibold().text_color(t.foreground).child(a.space_name || "Проєкт"))
                 .child(div().flex_none().text_size(11.5).text_color(blocked ? t.blocked : t.muted).child(blocked ? "чекає на тебе" : "завершив")))
               .child(div().truncate().text_size(11.5).text_color(t.muted).child(job)))
-            .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(a.since)));
+            .child(v_flex().flex_none().items_end().gap(2).text_size(11).text_color(t.dim)
+              .child(ago(a.since))
+              .when(Boolean(info?.total), (el) => el.child(div().tooltip("Цей запит / вся сесія").child(`${usd(info.req)} / ${usd(info.total)}`))));
         })));
   }
 }

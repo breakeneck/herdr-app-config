@@ -2,6 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, readTextFile, focused, notify } from "herdr";
 import { modelOf, family, modelColors, HIGHLIGHT } from "./model.js";
+import { agentInfo, usdWhole } from "./agentinfo.js";
 // Soft dependency: is mods/<name>/ installed? Cached per name, re-read at most once a minute (assumed present until the first read answers).
 const _soft = {};
 function installed(name, fresh) {
@@ -58,11 +59,32 @@ export default class Tabs extends View {
     this.git = {}; // keyOf -> { branch, ahead, behind }, null: not a repo
     this.checked = {}; // keyOf -> when it was last asked
     this.whereAt = {}; // space id -> its keyOf at the last look
+    this.cost = {}; // agent address -> what its Claude Code session has cost so far
+    this.costs(cx);
+    // Every 45 s, and soon after another space is shown.
+    cx.timer.every(3000, (cx) => {
+      const id = spaces().find(p => p.active)?.id;
+      if (window()?.visible === false) return;
+      if (id !== this.costSpace || Date.now() - (this.costAt ?? 0) > 45000) this.costs(cx);
+    });
     // A checkout in another terminal or app: the chip re-asks on a slow watch.
     cx.timer.every(60000, (cx) => {
       const sp = spaces().find(p => p.active);
       const key = keyOf(sp, panes());
       if (sp && key && Date.now() - (this.checked[key] ?? 0) > 30000) this.ask(key, cx);
+    });
+  }
+
+  // The shown space's Claude Code sessions: dollars spent so far, for the tab names.
+  costs(cx) {
+    const sp = spaces().find(p => p.active);
+    this.costSpace = sp?.id; this.costAt = Date.now();
+    const list = agents().filter(a => a.space === sp?.id && a.app === "claude-code");
+    if (!list.length) return;
+    cx.spawn(async (cx) => {
+      const got = await agentInfo(list, true);
+      for (const [k, v] of Object.entries(got)) this.cost[k] = v.total;
+      cx.notify();
     });
   }
 
@@ -150,6 +172,7 @@ export default class Tabs extends View {
       const states = new Set(agents().filter(a => a.tab === c.id).map(a => a.status));
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
       // The tag says it, so the menu's " · Fable" / " · Sonnet" suffix isn't repeated in the name.
+      const spent = agents().filter(a => a.tab === c.id && this.cost[a.address] != null).reduce((n, a) => n + this.cost[a.address], 0);
       const shown_name = hl ? name.replace(new RegExp(`\\s*·\\s*${hl}$`, "i"), "") || name : name;
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         // The active tab is the one that stands out: a white card (the terminals' background) with an
@@ -168,6 +191,7 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${shown_name} Z` : shown_name))
+        .when(spent > 0, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).tooltip("Витрачено в цій сесії Claude Code (за цінами API)").child(usdWhole(spent))))
         .when(Boolean(hl), el => el.child(div().flex_none().px(5).h(15).flex().items_center().rounded(4).bg(mc[hl]).text_size(10).font_semibold().text_color(HIGHLIGHT[hl]).child(label)))
         // Every state its agents are in, side by side: blocked (red dot), working (spinner), done (blue dot, unread).
         .when(states.has("blocked"), el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked)))
