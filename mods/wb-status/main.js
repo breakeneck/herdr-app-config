@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, theme, run, window, keys } from "herdr";
 import Dictate from "./dictate.js";
+import { bellButton } from "./bell.js";
 
 // Herdr's workspace-status with voice typing (./dictate.js) right after the agent count.
 
@@ -30,6 +31,7 @@ export default class WbStatus extends Dictate {
         .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
       .child(this.dictateView(t))
       .child(div().flex_1())
-      .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
+      .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)))
+      .child(bellButton(t));
   }
 }
