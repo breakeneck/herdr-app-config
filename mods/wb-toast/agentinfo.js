@@ -1,8 +1,10 @@
-import { exec, panes, spaces } from "herdr";
+import { exec, panes, spaces, terminals } from "herdr";
 
 // What an agent was last asked and what it cost, from its Claude Code
-// transcript on its machine (~/.claude*/projects/<folder>/<session>.jsonl,
-// the session file written closest to the agent's last status change).
+// transcript on its machine. The session is the one its own process runs:
+// Claude Code keeps ~/.claude*/sessions/<pid>.json with its sessionId, and
+// the terminal knows the foreground pid. Only without that (an older Claude):
+// the transcript in its folder written closest to the last status change.
 // Prices: list API prices per model, the table claude-notify.py (the
 // Telegram notices) uses, so the numbers match. One call per machine.
 // Copied in wb-bell, wb-toast and wb-tabs: keep the copies the same.
@@ -33,6 +35,14 @@ def pick(cwd, since):
         files = [f for f in glob.glob(f"{home}/.claude*/projects/*/*.jsonl") if abs(os.path.getmtime(f) - since) < 600]
     if not files: return None
     return min(files, key=lambda p: abs(os.path.getmtime(p) - since)) if since else max(files, key=os.path.getmtime)
+def by_pid(pid):
+    for sf in glob.glob(f"{home}/.claude*/sessions/{int(pid)}.json"):
+        try: sid = json.load(open(sf)).get("sessionId")
+        except Exception: continue
+        if not sid: continue
+        found = glob.glob(f"{os.path.dirname(os.path.dirname(sf))}/projects/*/{sid}.jsonl")
+        return found[0] if found else ""   # "": a new session, nothing written yet
+    return None
 def scan(f):
     total = req = 0.0; prompt = None
     for line in open(f, encoding="utf-8", errors="replace"):
@@ -60,8 +70,10 @@ def scan(f):
 out = {}
 for q in json.loads(sys.argv[1]):
     try:
-        f = pick(q.get("cwd"), (q.get("since") or 0) / 1000)
-        if f: out[q["k"]] = scan(f)
+        f = by_pid(q["pid"]) if q.get("pid") else None
+        if f is None: f = pick(q.get("cwd"), (q.get("since") or 0) / 1000)
+        if f == "": out[q["k"]] = {"prompt": None, "req": 0, "total": 0}
+        elif f: out[q["k"]] = scan(f)
     except Exception: pass
 print(json.dumps(out))
 `;
@@ -76,12 +88,13 @@ export async function agentInfo(list, fresh = false) {
     if (!fresh && cache.has(key)) { out[a.address] = cache.get(key); continue; }
     const on = spaces().find((s) => s.id === a.space)?.machine ?? null;
     const cwd = panes().find((p) => p.pane === a.pane)?.cwd ?? null;
+    const pid = terminals().find((t) => t.address === a.address)?.foreground?.pid ?? null;
     if (!byMachine.has(on)) byMachine.set(on, []);
-    byMachine.get(on).push({ k: a.address, key, cwd, since: a.since ?? 0 });
+    byMachine.get(on).push({ k: a.address, key, cwd, pid, since: a.since ?? 0 });
   }
   await Promise.all([...byMachine].map(async ([on, qs]) => {
     try {
-      const r = await exec("python3", ["-c", PY, JSON.stringify(qs.map(({ k, cwd, since }) => ({ k, cwd, since })))], { on, timeout: 20000 });
+      const r = await exec("python3", ["-c", PY, JSON.stringify(qs.map(({ k, cwd, pid, since }) => ({ k, cwd, pid, since })))], { on, timeout: 20000 });
       const got = JSON.parse(r.stdout.trim() || "{}");
       for (const q of qs) if (got[q.k]) { out[q.k] = got[q.k]; cache.set(q.key, got[q.k]); }
     } catch { /* unreachable machine or no python: nothing to add */ }
