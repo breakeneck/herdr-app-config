@@ -122,7 +122,6 @@ const I_BRANCH = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="curre
 const I_SEND = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></svg>'; // Lucide send (ISC)
 const I_CLIP = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg>'; // Lucide paperclip (ISC)
 const I_MIC = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg>'; // Lucide mic (ISC)
-const I_SEL = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 const I_KBD = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></svg>'; // Lucide keyboard (ISC)
 const FOLD_DEFAULT = { branch: false, changes: true, tasks: false, prs: false, ai: false, blocal: true, bremote: false };
 // Local / Remote inside the Branch section: same ▾/▸ toggle, remembered.
@@ -361,14 +360,15 @@ function termHead() {
 function openTerm(addr) {
   tAddr = addr; backHash = findOwner(addr);
   $('#app').dataset.v = 't';
-  $('#app').innerHTML = `<div class="termscreen" id="ts"><header class="bar"><button class="icon" id="back">‹</button><h1 id="thead"></h1><span id="tdot"></span><button class="icon" id="tsel" aria-label="Select text" title="Select text">${I_SEL}</button><button class="icon" id="kbd" aria-label="Keyboard" title="Keyboard">${I_KBD}</button><button class="icon" data-act="reload" aria-label="Refresh" title="Refresh">⟳</button></header>
+  $('#app').innerHTML = `<div class="termscreen" id="ts"><header class="bar"><button class="icon" id="back">‹</button><h1 id="thead"></h1><span id="tdot"></span><button class="icon" id="tfont" aria-label="Font size" title="Font size">Aa</button><button class="icon" id="kbd" aria-label="Keyboard" title="Keyboard">${I_KBD}</button><button class="icon" data-act="reload" aria-label="Refresh" title="Refresh">⟳</button></header>
+  <div class="fontbar" id="fontbar" hidden><span>Font size</span><button id="fminus">A−</button><b id="fsize"></b><button id="fplus">A+</button></div>
   <div class="conn" id="conn">Disconnected. Tap to reconnect.</div>
   <div id="xt"></div>
   <div class="keys"><button id="kusage" hidden>Usage</button><button data-k="esc">Esc</button><button data-k="tab">Tab</button><button id="kctrl">Ctrl</button><button data-k="ctrlc">^C</button><button id="kpaste">Paste</button><button data-k="enter">Enter</button></div>
   <div class="sendbox"><button class="micbtn attbtn" id="attbtn" aria-label="Attach file" title="Attach file">${I_CLIP}</button><input type="file" id="attfile" multiple hidden><div class="sendwrap"><div id="sendtxt" class="ta" contenteditable="true" role="textbox" aria-multiline="true" data-ph="Reply (pasted + Enter)"></div><canvas id="wave" class="wave"></canvas><span class="wavemsg">Transcribing…</span></div><div class="sbtns"><button class="micbtn" id="micbtn" hidden aria-label="Dictate" title="Dictate">${I_MIC}</button><input type="file" id="micfile" accept="audio/*" capture hidden><button class="primary sendbtn" id="sendbtn" aria-label="Send" title="Send">${I_SEND}</button></div></div></div>`;
   termHead();
   $('#back').onclick = () => (location.hash = backHash);
-  term = new Terminal({ fontSize: 12.5, fontFamily: 'ui-monospace, Menlo, "DejaVu Sans Mono", monospace', theme: isLight() ? XT_LIGHT : XT_DARK, scrollback: 3000, cursorBlink: false, allowProposedApi: true });
+  term = new Terminal({ fontSize: termFont(), fontFamily: 'ui-monospace, Menlo, "DejaVu Sans Mono", monospace', theme: isLight() ? XT_LIGHT : XT_DARK, scrollback: 3000, cursorBlink: false, allowProposedApi: true });
   fit = new FitAddon.FitAddon(); term.loadAddon(fit);
   term.open($('#xt'));
   // xterm has no touch scrolling on mobile. Normal buffer: scrollLines directly.
@@ -380,8 +380,25 @@ function openTerm(addr) {
   const inTerm = (e) => e.target && scr.contains(e.target) && !e.target.closest('.selv');
   const isAlt = () => { try { return term.buffer.active.type === 'alternate'; } catch { return false; } };
   // capture phase: xterm's own touch handlers may stopPropagation before bubbling
-  scr.addEventListener('touchstart', (e) => { if (inTerm(e) && e.touches.length === 1) ty = e.touches[0].clientY; }, { passive: true, capture: true });
+  // A long press (finger held still) opens the select view instead, with the word under the finger selected.
+  let lpT = null, lpX = 0, lpY = 0;
+  const lpStop = () => { clearTimeout(lpT); lpT = null; };
+  scr.addEventListener('touchstart', (e) => {
+    lpStop();
+    if (!inTerm(e) || e.touches.length !== 1) return;
+    ty = lpY = e.touches[0].clientY; lpX = e.touches[0].clientX;
+    lpT = setTimeout(() => { lpT = null; selView(true, lpX, lpY); }, 500);
+  }, { passive: true, capture: true });
+  // Two fingers: pinch to change the font size.
+  let pinch0 = 0, pinchF = 0;
+  const pdist = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  scr.addEventListener('touchstart', (e) => { if (e.touches.length === 2 && inTerm(e)) { pinch0 = pdist(e); pinchF = termFont(); } }, { passive: true, capture: true });
+  scr.addEventListener('touchmove', (e) => { if (e.touches.length === 2 && pinch0) { const f = Math.round(pinchF * pdist(e) / pinch0); if (f !== termFont()) setTermFont(f); } }, { passive: true, capture: true });
+  scr.addEventListener('touchend', (e) => { if (e.touches.length < 2) pinch0 = 0; }, { passive: true, capture: true });
+  scr.addEventListener('touchend', lpStop, { passive: true, capture: true });
+  scr.addEventListener('touchcancel', lpStop, { passive: true, capture: true });
   scr.addEventListener('touchmove', (e) => {
+    if (lpT && (e.touches.length !== 1 || Math.hypot(e.touches[0].clientX - lpX, e.touches[0].clientY - lpY) > 10)) lpStop();
     if (!inTerm(e) || e.touches.length !== 1 || !term) return;
     const y = e.touches[0].clientY, dy = y - ty; ty = y;
     if (!dy) return;
@@ -410,7 +427,9 @@ function openTerm(addr) {
   setupMic();
   $('#kpaste').onpointerdown = (e) => { e.preventDefault(); pasteClip(); };
   $('#kbd').onpointerdown = (e) => { e.preventDefault(); setKbd(!kbdOn()); };
-  $('#tsel').onclick = () => selView(!$('#selv'));
+  $('#tfont').onclick = () => { const f = $('#fontbar'); f.hidden = !f.hidden; $('#tfont').classList.toggle('on', !f.hidden); $('#fsize').textContent = termFont(); doFit(); };
+  $('#fminus').onclick = () => setTermFont(termFont() - 1);
+  $('#fplus').onclick = () => setTermFont(termFont() + 1);
   setKbd(kbdOn());
   $('#conn').onclick = () => attach();
   // While the on-screen keyboard is up the screen follows the visual viewport; once it is down the inline
@@ -450,31 +469,73 @@ async function pasteClip() {
   if (text && term) term.paste(text);
 }
 let termRefresh = null;
-// The terminal draws on a canvas and a finger drag scrolls it, so a phone can't select text there. The select
-// view shows the buffer (scrollback + screen) as plain text, where the system's own selection and copy work.
+// The phone terminal's font size (A−/A+ under Aa, or pinch); remembered for every terminal.
+const termFont = () => { const n = +(localStorage.getItem('hm-font') || 0); return n >= 8 && n <= 28 ? n : 13; };
+function setTermFont(n) {
+  n = Math.max(8, Math.min(28, Math.round(n)));
+  try { localStorage.setItem('hm-font', String(n)); } catch {}
+  const fs = $('#fsize'); if (fs) fs.textContent = n;
+  if (term) { term.options.fontSize = n; try { fit && fit.fit(); } catch {} }
+}
+// The terminal draws on a canvas and a finger drag scrolls it, so a phone can't select text there. A long press
+// opens the select view: the buffer (scrollback + screen) as plain text laid exactly over the terminal's cells,
+// scrolled to the same place, where the system's own selection and copy work.
 function termText() {
   const b = term.buffer.active, out = [];
   for (let i = 0; i < b.length; i++) { const l = b.getLine(i); if (!l) continue; const t = l.translateToString(true); if (l.isWrapped && out.length) out[out.length - 1] += t; else out.push(t); }
   while (out.length && !out[out.length - 1].trim()) out.pop();
   return out.join('\n');
 }
-function selView(on) {
+// Text of a selection inside the select view, without the line breaks the terminal's wrapping added (span.w).
+function selText(sel) {
+  const d = document.createElement('div');
+  for (let i = 0; i < sel.rangeCount; i++) d.appendChild(sel.getRangeAt(i).cloneContents());
+  d.querySelectorAll('.w').forEach((w) => w.remove());
+  return d.textContent;
+}
+function selView(on, x, y) {
   const old = $('#selv'); if (old) old.remove();
-  const b = $('#tsel'); if (b) b.classList.toggle('on', !!on);
   if (!on || !term) return;
+  const xt = $('#xt'), screen = xt.querySelector('.xterm-screen'); if (!screen) return;
+  const xr = xt.getBoundingClientRect(), sr = screen.getBoundingClientRect();
+  const ch = sr.height / term.rows, cw = sr.width / term.cols;
   const v = document.createElement('div'); v.id = 'selv'; v.className = 'selv';
-  v.innerHTML = `<div class="selbar"><span>Select text, then copy</span><button id="selcopy">Copy all</button><button id="selclose">Done</button></div><pre></pre>`;
-  v.querySelector('pre').textContent = termText();
-  $('#xt').appendChild(v);
-  const pre = v.querySelector('pre'); pre.scrollTop = pre.scrollHeight;
-  v.querySelector('#selclose').onclick = () => selView(false);
-  v.querySelector('#selcopy').onclick = async (e) => {
-    const sel = getSelection(), txt = sel && !sel.isCollapsed && pre.contains(sel.anchorNode) ? sel.toString() : pre.textContent;
+  v.innerHTML = `<pre></pre><div class="selbar"><button id="selcopy">Copy</button><button id="selall">Copy all</button><button id="selclose">Done</button></div>`;
+  const pre = v.querySelector('pre');
+  Object.assign(pre.style, { fontSize: term.options.fontSize + 'px', left: sr.left - xr.left + 'px', top: sr.top - xr.top + 'px', width: sr.width + 'px', lineHeight: ch + 'px' });
+  const b = term.buffer.active, frag = document.createDocumentFragment();
+  for (let i = 0; i < b.length; i++) {
+    const l = b.getLine(i), next = b.getLine(i + 1);
+    frag.appendChild(document.createTextNode(l ? l.translateToString(true) : ''));
+    if (i < b.length - 1) { if (next && next.isWrapped) { const w = document.createElement('span'); w.className = 'w'; w.textContent = '\n'; frag.appendChild(w); } else frag.appendChild(document.createTextNode('\n')); }
+  }
+  pre.appendChild(frag);
+  xt.appendChild(v);
+  // Same character width as the canvas cells, so a word sits under the finger where it was drawn.
+  const probe = document.createElement('span'); probe.textContent = 'M'.repeat(50); pre.appendChild(probe);
+  const pw = probe.getBoundingClientRect().width / 50; probe.remove();
+  if (pw) pre.style.letterSpacing = cw - pw + 'px';
+  pre.scrollTop = b.viewportY * ch;
+  // Select the word under the long-pressed point.
+  if (x != null) {
+    const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+    if (r && r.startContainer.nodeType === 3 && pre.contains(r.startContainer)) {
+      const n = r.startContainer, t = n.data; let i = r.startOffset, j = r.startOffset;
+      while (i > 0 && /\S/.test(t[i - 1])) i--;
+      while (j < t.length && /\S/.test(t[j])) j++;
+      if (j > i) { const sel = getSelection(), rr = document.createRange(); rr.setStart(n, i); rr.setEnd(n, j); sel.removeAllRanges(); sel.addRange(rr); }
+    }
+  }
+  pre.addEventListener('copy', (e) => { const s = getSelection(); if (!s || s.isCollapsed) return; e.preventDefault(); e.clipboardData.setData('text/plain', selText(s)); });
+  const copy = async (btn, txt) => {
     let ok = false;
     try { await navigator.clipboard.writeText(txt); ok = true; } catch {}
-    if (!ok) { const r = document.createRange(); r.selectNodeContents(pre); sel.removeAllRanges(); sel.addRange(r); try { ok = document.execCommand('copy'); } catch {} }
-    e.target.textContent = ok ? 'Copied' : 'Select + copy';
+    if (!ok) { const ta = document.createElement('textarea'); ta.value = txt; v.appendChild(ta); ta.select(); try { ok = document.execCommand('copy'); } catch {} ta.remove(); }
+    btn.textContent = ok ? 'Copied' : 'Failed';
   };
+  v.querySelector('#selcopy').onclick = (e) => { const s = getSelection(); if (s && !s.isCollapsed && pre.contains(s.anchorNode)) copy(e.target, selText(s)); else e.target.textContent = 'Select first'; };
+  v.querySelector('#selall').onclick = (e) => copy(e.target, termText());
+  v.querySelector('#selclose').onclick = () => { getSelection().removeAllRanges(); selView(false); };
 }
 // The key row's bytes (by name: a raw ESC in an attribute broke JSON.parse, so no key was ever sent).
 const KEYS = { esc: '\x1b', tab: '\t', ctrlc: '\x03', enter: '\r' };
