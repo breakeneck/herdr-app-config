@@ -359,3 +359,10 @@ button.sonnetbtn{border-color:var(--sonnet);color:var(--sonnet)}
 
 /* A Claude session's spend ($22), after the name: quiet, like the desktop tabs. */
 .cost { margin-left: 6px; font-size: 0.85em; font-weight: 400; opacity: 0.6; white-space: nowrap; }
+#xt{position:relative}
+.selv{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;background:var(--term-bg)}
+.selbar{display:flex;align-items:center;gap:6px;padding:5px;background:var(--chrome);flex:none}
+.selbar span{flex:1;font-size:12px;color:var(--muted)}
+.selbar button{padding:7px 12px;font-size:14px}
+.selv pre{flex:1;margin:0;padding:6px;overflow:auto;-webkit-overflow-scrolling:touch;font:12.5px ui-monospace,Menlo,"DejaVu Sans Mono",monospace;white-space:pre-wrap;word-break:break-all;color:var(--fg);-webkit-user-select:text;user-select:text;touch-action:auto}
+#tsel.on{color:var(--accent)}

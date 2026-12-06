@@ -122,6 +122,7 @@ const I_BRANCH = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="curre
 const I_SEND = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></svg>'; // Lucide send (ISC)
 const I_CLIP = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg>'; // Lucide paperclip (ISC)
 const I_MIC = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg>'; // Lucide mic (ISC)
+const I_SEL = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 const I_KBD = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></svg>'; // Lucide keyboard (ISC)
 const FOLD_DEFAULT = { branch: false, changes: true, tasks: false, prs: false, ai: false, blocal: true, bremote: false };
 // Local / Remote inside the Branch section: same ▾/▸ toggle, remembered.
@@ -334,6 +335,7 @@ const acts = {
 // ---- terminal screen ----
 let tws, fit, ctrl = false, tAddr, backHash = '/';
 function closeTerm() {
+  selView(false);
   flushReplyDraft(); micSend = false; micBusy = false;
   if (tws) { tws.onclose = null; try { tws.close(); } catch {} tws = null; }
   if (term) { term.dispose(); term = null; }
@@ -359,7 +361,7 @@ function termHead() {
 function openTerm(addr) {
   tAddr = addr; backHash = findOwner(addr);
   $('#app').dataset.v = 't';
-  $('#app').innerHTML = `<div class="termscreen" id="ts"><header class="bar"><button class="icon" id="back">‹</button><h1 id="thead"></h1><span id="tdot"></span><button class="icon" id="kbd" aria-label="Keyboard" title="Keyboard">${I_KBD}</button><button class="icon" data-act="reload" aria-label="Refresh" title="Refresh">⟳</button></header>
+  $('#app').innerHTML = `<div class="termscreen" id="ts"><header class="bar"><button class="icon" id="back">‹</button><h1 id="thead"></h1><span id="tdot"></span><button class="icon" id="tsel" aria-label="Select text" title="Select text">${I_SEL}</button><button class="icon" id="kbd" aria-label="Keyboard" title="Keyboard">${I_KBD}</button><button class="icon" data-act="reload" aria-label="Refresh" title="Refresh">⟳</button></header>
   <div class="conn" id="conn">Disconnected. Tap to reconnect.</div>
   <div id="xt"></div>
   <div class="keys"><button id="kusage" hidden>Usage</button><button data-k="esc">Esc</button><button data-k="tab">Tab</button><button id="kctrl">Ctrl</button><button data-k="ctrlc">^C</button><button id="kpaste">Paste</button><button data-k="enter">Enter</button></div>
@@ -375,7 +377,7 @@ function openTerm(addr) {
   let ty = 0;
   const scr = $('#xt');
   const vp = () => scr.querySelector('.xterm-viewport') || scr;
-  const inTerm = (e) => e.target && scr.contains(e.target);
+  const inTerm = (e) => e.target && scr.contains(e.target) && !e.target.closest('.selv');
   const isAlt = () => { try { return term.buffer.active.type === 'alternate'; } catch { return false; } };
   // capture phase: xterm's own touch handlers may stopPropagation before bubbling
   scr.addEventListener('touchstart', (e) => { if (inTerm(e) && e.touches.length === 1) ty = e.touches[0].clientY; }, { passive: true, capture: true });
@@ -408,6 +410,7 @@ function openTerm(addr) {
   setupMic();
   $('#kpaste').onpointerdown = (e) => { e.preventDefault(); pasteClip(); };
   $('#kbd').onpointerdown = (e) => { e.preventDefault(); setKbd(!kbdOn()); };
+  $('#tsel').onclick = () => selView(!$('#selv'));
   setKbd(kbdOn());
   $('#conn').onclick = () => attach();
   // While the on-screen keyboard is up the screen follows the visual viewport; once it is down the inline
@@ -447,6 +450,32 @@ async function pasteClip() {
   if (text && term) term.paste(text);
 }
 let termRefresh = null;
+// The terminal draws on a canvas and a finger drag scrolls it, so a phone can't select text there. The select
+// view shows the buffer (scrollback + screen) as plain text, where the system's own selection and copy work.
+function termText() {
+  const b = term.buffer.active, out = [];
+  for (let i = 0; i < b.length; i++) { const l = b.getLine(i); if (!l) continue; const t = l.translateToString(true); if (l.isWrapped && out.length) out[out.length - 1] += t; else out.push(t); }
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  return out.join('\n');
+}
+function selView(on) {
+  const old = $('#selv'); if (old) old.remove();
+  const b = $('#tsel'); if (b) b.classList.toggle('on', !!on);
+  if (!on || !term) return;
+  const v = document.createElement('div'); v.id = 'selv'; v.className = 'selv';
+  v.innerHTML = `<div class="selbar"><span>Select text, then copy</span><button id="selcopy">Copy all</button><button id="selclose">Done</button></div><pre></pre>`;
+  v.querySelector('pre').textContent = termText();
+  $('#xt').appendChild(v);
+  const pre = v.querySelector('pre'); pre.scrollTop = pre.scrollHeight;
+  v.querySelector('#selclose').onclick = () => selView(false);
+  v.querySelector('#selcopy').onclick = async (e) => {
+    const sel = getSelection(), txt = sel && !sel.isCollapsed && pre.contains(sel.anchorNode) ? sel.toString() : pre.textContent;
+    let ok = false;
+    try { await navigator.clipboard.writeText(txt); ok = true; } catch {}
+    if (!ok) { const r = document.createRange(); r.selectNodeContents(pre); sel.removeAllRanges(); sel.addRange(r); try { ok = document.execCommand('copy'); } catch {} }
+    e.target.textContent = ok ? 'Copied' : 'Select + copy';
+  };
+}
 // The key row's bytes (by name: a raw ESC in an attribute broke JSON.parse, so no key was ever sent).
 const KEYS = { esc: '\x1b', tab: '\t', ctrlc: '\x03', enter: '\r' };
 let usageOn = false;
