@@ -14,7 +14,7 @@
           "id": "brand",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome"
+            "mod": "wb-chrome"
           },
           "size": {
             "px": 46
@@ -43,9 +43,9 @@
                 "mod": "wb-files"
               },
               "size": {
-                "weight": 1
+                "px": 44
               },
-              "min": 90
+              "min": 44
             },
             {
               "id": "local-projects",
@@ -57,9 +57,9 @@
                 }
               },
               "size": {
-                "weight": 1
+                "px": 31
               },
-              "min": 90
+              "min": 31
             },
             {
               "id": "remote-projects",
@@ -93,7 +93,7 @@
           "id": "sidebar-footer",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome",
+            "mod": "wb-chrome",
             "props": {
               "footer": true
             }
@@ -104,7 +104,7 @@
         }
       ],
       "size": {
-        "px": 240
+        "px": 318
       },
       "min": 44,
       "max": 480,
@@ -182,7 +182,8 @@
                 "px": 358
               },
               "min": 280,
-              "max": 900
+              "max": 900,
+              "hidden": true
             }
           ],
           "padding": 8,
@@ -201,16 +202,16 @@
         {
           "id": "prs-host",
           "type": "block",
-          "size": {
-            "px": 0
-          },
-          "min": 0,
           "content": {
             "mod": "wb-prs",
             "props": {
               "host": true
             }
-          }
+          },
+          "size": {
+            "px": 0
+          },
+          "min": 0
         }
       ],
       "resizable": false

@@ -257,7 +257,17 @@ export default class Tabs extends View {
         });
         run("pane.focus", { terminal: addr });
       }).child("Usage");
+    // The sidebar hidden (its header's button or Cmd+B): the same button here brings it back.
+    const sidebar = find(root, (n) => n.id === "sidebar")?.node;
+    const sidebarButton = h_flex().id("sidebar-show").size(26).flex_none().items_center().justify_center().rounded(6)
+      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
+      .tooltip("Show sidebar (⌘B)")
+      .on_click(() => {
+        run("layout.show", { id: "sidebar" });
+        if ((sidebar?.size?.px ?? Infinity) < 160) run("layout.resize", { id: "sidebar", px: shared("sidebar.width") ?? 268 });
+      }).child(svg("mods/wb-chrome/sidebar.svg").size(15));
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+      .when(Boolean(sidebar?.hidden), el => el.child(sidebarButton))
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next") })
             .when(Boolean(branch), el => el.child(
