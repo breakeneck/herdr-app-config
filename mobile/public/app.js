@@ -364,7 +364,7 @@ function openTerm(addr) {
   <div class="fontbar" id="fontbar" hidden><span>Font size</span><button id="fminus">A−</button><b id="fsize"></b><button id="fplus">A+</button></div>
   <div class="conn" id="conn">Disconnected. Tap to reconnect.</div>
   <div id="xt"></div>
-  <div class="keys"><button id="kusage" hidden>Usage</button><button data-k="esc">Esc</button><button data-k="tab">Tab</button><button id="kctrl">Ctrl</button><button data-k="ctrlc">^C</button><button id="kpaste">Paste</button><button data-k="enter">Enter</button></div>
+  <div class="keys"><button id="kusage" hidden>Usage</button><button data-k="down" aria-label="Down">↓</button><button data-k="up" aria-label="Up">↑</button><button data-k="enter">Enter</button><button data-k="esc">Esc</button><button data-k="ctrlc">^C</button><button id="kpaste">Paste</button></div>
   <div class="sendbox"><button class="micbtn attbtn" id="attbtn" aria-label="Attach file" title="Attach file">${I_CLIP}</button><input type="file" id="attfile" multiple hidden><div class="sendwrap"><div id="sendtxt" class="ta" contenteditable="true" role="textbox" aria-multiline="true" data-ph="Reply (pasted + Enter)"></div><canvas id="wave" class="wave"></canvas><span class="wavemsg">Transcribing…</span></div><div class="sbtns"><button class="micbtn" id="micbtn" hidden aria-label="Dictate" title="Dictate">${I_MIC}</button><input type="file" id="micfile" accept="audio/*" capture hidden><button class="primary sendbtn" id="sendbtn" aria-label="Send" title="Send">${I_SEND}</button></div></div></div>`;
   termHead();
   $('#back').onclick = () => (location.hash = backHash);
@@ -412,7 +412,7 @@ function openTerm(addr) {
     tsend({ t: 'i', d });
   });
   term.onResize(({ cols, rows }) => tsend({ t: 'r', cols, rows }));
-  document.querySelectorAll('.keys [data-k]').forEach((b) => (b.onpointerdown = (e) => { e.preventDefault(); tsend({ t: 'i', d: KEYS[b.dataset.k] }); if (b.dataset.k === 'esc') setUsage(false); }));
+  document.querySelectorAll('.keys [data-k]').forEach((b) => (b.onpointerdown = (e) => { e.preventDefault(); tsend({ t: 'i', d: keyBytes(b.dataset.k) }); if (b.dataset.k === 'esc') setUsage(false); }));
   // Usage: Claude Code's /usage panel; a second tap closes it with Esc.
   setUsage(false);
   $('#kusage').onpointerdown = (e) => {
@@ -420,7 +420,6 @@ function openTerm(addr) {
     if (usageOn) { tsend({ t: 'i', d: KEYS.esc }); setUsage(false); return; }
     tsend({ t: 'i', d: '/usage' }); setTimeout(() => tsend({ t: 'i', d: KEYS.enter }), 150); setUsage(true);
   };
-  $('#kctrl').onpointerdown = (e) => { e.preventDefault(); setCtrl(!ctrl); };
   $('#sendbtn').onclick = sendTap;
   setupReplyBox($('#sendtxt'));
   loadReplyDraft(addr);
@@ -538,7 +537,9 @@ function selView(on, x, y) {
   v.querySelector('#selclose').onclick = () => { getSelection().removeAllRanges(); selView(false); };
 }
 // The key row's bytes (by name: a raw ESC in an attribute broke JSON.parse, so no key was ever sent).
-const KEYS = { esc: '\x1b', tab: '\t', ctrlc: '\x03', enter: '\r' };
+const KEYS = { esc: '\x1b', tab: '\t', ctrlc: '\x03', enter: '\r', up: '\x1b[A', down: '\x1b[B' };
+// Arrows follow the terminal's cursor-key mode (DECCKM: ESC O A instead of ESC [ A), as a real keyboard does.
+const keyBytes = (k) => { const d = KEYS[k]; return (k === 'up' || k === 'down') && term && term.modes && term.modes.applicationCursorKeysMode ? '\x1bO' + d.slice(2) : d; };
 let usageOn = false;
 function setUsage(v) { usageOn = v; const b = $('#kusage'); if (b) b.className = v ? 'on' : ''; }
 function setCtrl(v) { ctrl = v; const b = $('#kctrl'); if (b) b.className = v ? 'on' : ''; }

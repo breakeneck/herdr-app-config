@@ -372,3 +372,4 @@ button.sonnetbtn{border-color:var(--sonnet);color:var(--sonnet)}
 .fontbar b{min-width:26px;text-align:center}
 #tfont{font-weight:600;font-size:15px}
 #tfont.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.keys [data-k=up],.keys [data-k=down]{font-size:18px;font-weight:600}
