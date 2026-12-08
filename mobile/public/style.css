@@ -386,3 +386,19 @@ button.sonnetbtn{border-color:var(--sonnet);color:var(--sonnet)}
 /* One font size for everything: --z follows the terminal font size (setTermFont). The terminals themselves take the
    size directly; the rest of the interface is zoomed part by part, so the fixed shells (100vh, the splitters) stay put. */
 #app:not([data-v="t"]):not([data-v="wide"]),.sheet>header.bar,#sheetbody,#toast,.termscreen>header.bar h1,.termscreen .sendwrap,#wside,#wtabs,#wpanel,#wstatus,.chead,.wempty{zoom:var(--z,1)}
+
+/* Notifications (notify.js): the bell with its count, the cards, the bell's list */
+.bell{position:relative}.bell .ico{width:17px;height:17px;vertical-align:-3px}.bell.has{color:var(--fg)}
+.bell .bn{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--blocked);color:#fff;font-size:10.5px;font-weight:700;line-height:16px;text-align:center}
+#notes{position:fixed;z-index:40;top:calc(8px + env(safe-area-inset-top));left:8px;right:8px;display:flex;flex-direction:column;gap:6px;pointer-events:none;zoom:var(--z,1)}
+body.wide #notes{left:auto;right:14px;top:14px;width:380px}
+.note{pointer-events:auto;display:flex;align-items:center;gap:10px;padding:10px 6px 10px 14px;background:var(--raised);border:1px solid var(--border);border-left:3px solid var(--done);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.35);cursor:pointer;animation:notein .18s ease-out}
+.note.blocked{border-left-color:var(--blocked)}
+@keyframes notein{from{opacity:0;transform:translateY(-8px)}}
+.note .main,.brow .main{flex:1;min-width:0}
+.nh{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:13.5px}.nh b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nh .nc{flex:none;font-size:11.5px;color:var(--dim)}.nh .st{flex:none;font-size:11.5px;color:var(--muted)}.nh .st.blocked{color:var(--blocked)}
+.nl{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brow{display:flex;align-items:center;gap:10px;min-height:50px;padding:6px 14px;border-bottom:1px solid var(--border);cursor:pointer}
+.brow .br{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:2px;font-size:11px;color:var(--dim)}
+.noteset{display:flex;flex-wrap:wrap;gap:6px;padding:12px 14px}

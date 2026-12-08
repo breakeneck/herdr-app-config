@@ -276,7 +276,7 @@ function buildState() {
         if (st === 'done' && seen.has(t.address)) st = 'idle';
         tstatus = worst(tstatus, st);
         any = true;
-        return { address: t.address, title: t.title || '', program: (t.foreground && t.foreground.name) || (t.argv && t.argv[0]) || '', app: (t.status && t.status.app) || '', model: modelOf(t), cost: (costs.get(t.address) || {}).total || 0, req: (costs.get(t.address) || {}).req || 0, ask: (costs.get(t.address) || {}).prompt || '', status: st || 'idle', msg: (t.status && t.status.msg) || '', cwd: t.cwd, cols: t.cols, rows: t.rows };
+        return { address: t.address, title: t.title || '', program: (t.foreground && t.foreground.name) || (t.argv && t.argv[0]) || '', app: (t.status && t.status.app) || '', model: modelOf(t), cost: (costs.get(t.address) || {}).total || 0, req: (costs.get(t.address) || {}).req || 0, ask: (costs.get(t.address) || {}).prompt || '', status: st || 'idle', since: t.status_ms || 0, msg: (t.status && t.status.msg) || '', cwd: t.cwd, cols: t.cols, rows: t.rows };
       });
       status = worst(status, tstatus);
       const unread = terms.filter((x) => x.status === 'done').length; // finished while nobody looked

@@ -97,7 +97,7 @@ function sideHtml() {
   const sel = (k, id) => view.kind === k && String(view.id) === String(id) ? ' sel' : '';
   const item = (go, name, right, status, cls, unread) => `<div class="sitem${cls}" data-go="${go}">${tile(name)}<span class="sname${unread ? ' unread' : ''}">${esc(name)}</span>${udot(unread)}<span class="sright">${right}</span>${statusMark(status)}</div>`;
   const br = (g) => g ? `${esc(g.branch)}${g.behind ? ` <span class="behind">↓${g.behind}</span>` : ''}${g.ahead ? ` <span class="ahead">↑${g.ahead}</span>` : ''}` : '';
-  let h = `<div class="shead"><span class="logo">❖</span><b>Herdr</b><span class="flex"></span><button class="ghost" data-go="/add" title="Add project">＋</button></div>
+  let h = `<div class="shead"><span class="logo">❖</span><b>Herdr</b><span class="flex"></span>${bellBtn('ghost')}<button class="ghost" data-go="/add" title="Add project">＋</button></div>
     <details class="sfold spaces" data-fold="wspaces"${sideOpen('wspaces', true) ? ' open' : ''}><summary><span class="mark"></span>Spaces</summary>
     <div class="smachine">${esc(state.machine || 'server')}<span class="okdot"></span></div>`;
   h += open.map((p) => item('/p/' + p.idx, p.name, br(p.git), p.status, sel('p', p.idx), p.unread)).join('');

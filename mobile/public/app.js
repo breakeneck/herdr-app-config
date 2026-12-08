@@ -42,7 +42,7 @@ async function api(path, body) {
 // ---- live state ----
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/events');
-  ws.onmessage = (e) => { state = JSON.parse(e.data); if (!term) render(); else if (view && view.kind === 't' && !isWide()) termHead(); };
+  ws.onmessage = (e) => { state = JSON.parse(e.data); notesOnState(); if (!term) render(); else if (view && view.kind === 't' && !isWide()) termHead(); };
   ws.onclose = () => setTimeout(connect, 1500);
 }
 connect();
@@ -76,7 +76,8 @@ function pageTitle() {
   else if (view.kind === 'o') { const s = spaceById(view.id); t = s && (s.name || short(s.folder)); }
   else if (view.kind === 't') { const x = termInfo(view.id); t = [ownerName(view.id), x ? progName(x) : view.id].filter(Boolean).join(' · '); }
   else if (view.kind === 'add') t = 'Add project';
-  t = t ? t + ' · Herdr' : 'Herdr';
+  const n = unreadList().length; // agents waiting for you or finished unseen, as the desktop's dock badge
+  t = (n ? `(${n}) ` : '') + (t ? t + ' · Herdr' : 'Herdr');
   if (document.title !== t) document.title = t;
 }
 const costTag = (c) => c >= 0.5 ? `<span class="cost" title="Spent in this Claude session (API prices)">$${Math.round(c)}</span>` : '';
@@ -112,7 +113,7 @@ function bind(root) {
 }
 
 function home() {
-  let h = `<header class="bar"><h1>Herdr</h1><button class="icon" data-go="/add" aria-label="Add project" title="Add project">+</button><button data-act="theme">${THEME_ICON[themePref()]}</button><button class="icon" data-act="reload">⟳</button></header>`;
+  let h = `<header class="bar"><h1>Herdr</h1>${bellBtn('icon')}<button class="icon" data-go="/add" aria-label="Add project" title="Add project">+</button><button data-act="theme">${THEME_ICON[themePref()]}</button><button class="icon" data-act="reload">⟳</button></header>`;
   if (!state.projects.length && !state.spaces.length) h += `<div class="empty">Connecting...</div>`;
   h += `<div class="sec">Projects</div>`;
   const rank = (p) => (!p.open ? 3 : p.status === 'blocked' ? 0 : p.status === 'done' ? 1 : 2);
@@ -334,6 +335,7 @@ const acts = {
   },
   ...wbActs,
   ...wideActs,
+  ...noteActs,
   pick(el) {
     const f = chg.files[+el.dataset.i]; if (!f) return;
     chg.open = chg.open === f.path ? null : f.path;
