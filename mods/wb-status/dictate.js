@@ -6,7 +6,9 @@
 // bar takes the keyboard to see the release), and on release transcribes, pastes and presses Enter
 // (hc keys). Shift-F5 (wb-status.cancel) or the pill's ✕ drops the recording.
 // The key: ~/.config/herdr-dictate/openai_key (outside this repo). Optional
-// ~/.config/herdr-dictate/config.json: { "model", "language", "prompt" }.
+// ~/.config/herdr-dictate/config.json: { "model", "language", "prompt", "chunking" }.
+// The last KEEP recordings stay in ~/.config/herdr-dictate/last/ (<time>.wav + <time>.txt, what came
+// back): when a phrase goes missing, the WAV says whether the recording or the model lost it.
 // The status bar (wb-status) extends this class and puts dictateView() right after its agent count:
 // a mic button when idle; while recording, level bars that scroll in from the right (read from the
 // growing WAV), like the ChatGPT composer. Keys: wb-status.press (F5), wb-status.cancel (F6, Shift-F5; also drops a running transcription);
@@ -19,9 +21,13 @@ const DIR = () => `${home()}/.config/herdr-dictate`;
 const DEFAULTS = {
   model: "gpt-4o-transcribe",
   language: "",
+  // gpt-4o-transcribe takes the whole file as one piece and sometimes drops what follows a pause
+  // (the second sentence of two); "auto": the server evens the loudness and cuts at pauses (VAD) first.
+  chunking: "auto",
   prompt: "Диктування в термінал, переважно українською, іноді англійською. Технічні слова пиши англійською: git, commit, push, Claude, Herdr, Fable, Opus, Sonnet.",
 };
 const MAX_SECONDS = 300;
+const KEEP = 5;
 const LONG = 400; // ms: an F5 held at least this long is push-to-talk, a shorter one starts / stops
 // Enter as a real keystroke, only while Herdr is in front (the terminal has the keyboard by then): instant,
 // unlike `hc keys`, which waits for ~3 s of quiet in the terminal. Needs Herdr allowed in Accessibility.
@@ -42,7 +48,7 @@ const RECORD = `echo $$ > "$1"; R=$(command -v rec || echo /opt/homebrew/bin/rec
 // The key stays out of argv: curl reads the header from stdin.
 const TRANSCRIBE = `k=$(tr -d ' \\r\\n' < "$1") || exit 3; [ -n "$k" ] || exit 3
 printf 'Authorization: Bearer %s\\n' "$k" | curl -sS --fail-with-body --max-time 120 -H @- \\
-  https://api.openai.com/v1/audio/transcriptions -F "model=$2" -F response_format=text -F "prompt=$3" \${4:+-F "language=$4"} -F "file=@$5"`;
+  https://api.openai.com/v1/audio/transcriptions -F "model=$2" -F response_format=text -F "prompt=$3" \${4:+-F "language=$4"} \${6:+-F "chunking_strategy=$6"} -F "file=@$5"`;
 
 export default class Dictate extends View {
   init(_props, cx) {
@@ -144,7 +150,8 @@ done`, "_", this.pid, this.wav ?? "/nonexistent"], { timeout: 5000 }).catch(() =
         if (Number(size.stdout.trim()) < 16000) throw new Error("Запис закороткий або мікрофон недоступний (дозволь Herdr мікрофон у System Settings → Privacy → Microphone)");
         let cfg = DEFAULTS;
         try { cfg = { ...DEFAULTS, ...JSON.parse((await readTextFile(`${DIR()}/config.json`)) ?? "{}") }; } catch {}
-        const r = await exec("sh", ["-c", TRANSCRIBE, "_", `${DIR()}/openai_key`, cfg.model, cfg.prompt, cfg.language || "", wav], { timeout: 130000 });
+        const r = await exec("sh", ["-c", TRANSCRIBE, "_", `${DIR()}/openai_key`, cfg.model, cfg.prompt, cfg.language || "", wav,
+          /^gpt-4o/.test(cfg.model) ? cfg.chunking || "" : ""], { timeout: 130000 });
         if (r.code === 3) throw new Error(`Немає ключа OpenAI у ${DIR()}/openai_key`);
         if (r.code !== 0) {
           let why = (r.stdout || r.stderr).trim();
@@ -153,6 +160,7 @@ done`, "_", this.pid, this.wav ?? "/nonexistent"], { timeout: 5000 }).catch(() =
         }
         // Like BarKit: no final period on a dictated phrase.
         const text = r.stdout.trim().replace(/(?<!\.)\.$/, "");
+        await this.keep(wav, r.stdout);
         if (this.run !== id) return;
         if (!text) throw new Error("Нічого не почуто");
         await this.paste(text, target, submit);
@@ -182,6 +190,13 @@ done`, "_", this.pid, this.wav ?? "/nonexistent"], { timeout: 5000 }).catch(() =
     }
     await exec("sleep", ["0.3"]);
     if (before?.stdout) await exec("sh", ["-c", `printf %s "$1" | LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy`, "_", before.stdout]);
+  }
+
+  // The recording and its text into last/, the oldest beyond KEEP dropped. Before the finally's rm.
+  keep(wav, text) {
+    const dir = `${DIR()}/last`, stamp = wav.match(/(\d+)\.wav$/)?.[1] ?? `${Date.now()}`;
+    return exec("sh", ["-c", `mkdir -p "$1" && cp "$2" "$1/$3.wav" && printf %s "$4" > "$1/$3.txt"
+ls -1t "$1"/*.wav | tail -n +$(($5 + 1)) | while read f; do rm -f "$f" "\${f%.wav}.txt"; done`, "_", dir, wav, stamp, text, String(KEEP)]).catch(() => {});
   }
 
   async close() { await this.kill(); }
