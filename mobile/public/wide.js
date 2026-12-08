@@ -38,7 +38,7 @@ class TermView {
   constructor(addr) {
     this.addr = addr; this.closed = false;
     this.host = document.createElement('div'); this.host.className = 'xthost';
-    this.term = new Terminal({ fontSize: 13, fontFamily: '"JetBrains Mono", ui-monospace, Menlo, "DejaVu Sans Mono", monospace', theme: isLight() ? XT_LIGHT : XT_DARK,
+    this.term = new Terminal({ fontSize: termFont(), fontFamily: '"JetBrains Mono", ui-monospace, Menlo, "DejaVu Sans Mono", monospace', theme: isLight() ? XT_LIGHT : XT_DARK,
       scrollback: 5000, cursorBlink: false, allowProposedApi: true });
     this.fit = new FitAddon.FitAddon(); this.term.loadAddon(this.fit);
     this.ro = new ResizeObserver(() => this.refit());
@@ -106,18 +106,21 @@ function sideHtml() {
   h += '</details>';
   h += `<details class="sfold" data-fold="wprojects"${sideOpen('wprojects', false) ? ' open' : ''}><summary><span class="mark"></span>Projects<span class="pill">${closed.length}</span></summary>
     ${closed.map((p) => item('/p/' + p.idx, p.name, br(p.git), '', sel('p', p.idx))).join('')}</details>`;
-  h += `<div class="sfoot"><button class="ghost" data-act="theme">${THEME_ICON[themePref()]}</button></div>`;
+  h += `<div class="sfoot"><button class="ghost" data-act="theme">${THEME_ICON[themePref()]}</button><span class="flex"></span><button class="ghost" data-act="wfont" data-d="-1" title="Smaller font">A−</button><b id="wfsize">${termFont()}</b><button class="ghost" data-act="wfont" data-d="1" title="Larger font">A+</button></div>`;
   return h;
 }
 function tabsBarHtml(spaces, act) {
   const p = view.kind === 'p' ? state.projects[+view.id] : null;
-  let h = p && p.git ? `<button class="pill-btn" data-act="wbranch" title="Branches">${I_BRANCH}${esc(p.git.branch)}${p.git.dirty ? ' <span class="dirty">●</span>' : ''}</button>` : '';
+  const sp1 = !p && spaces[0], pname = p ? p.name : sp1 ? sp1.name || short(sp1.folder) : '';
+  let h = pname ? `<div class="wtitle" title="${esc(p ? short(p.path) : short(sp1.folder))}">${tile(pname)}<b>${esc(pname)}</b></div>` : '';
+  h += p && p.git ? `<button class="pill-btn" data-act="wbranch" title="Branches">${I_BRANCH}${esc(p.git.branch)}${p.git.dirty ? ' <span class="dirty">●</span>' : ''}</button>` : '';
+  h += '<div class="tscroll" id="wtscroll">';
   for (const s of spaces) for (const t of s.tabs) {
     const first = t.terminals.find(isAgent) || t.terminals[0];
-    const name = (t.name || (isAgent(first) ? progName(first) : String(t.index))).replace(/^Claude Code\b/, 'Claude');
-    h += `<div class="tpill${act && act.t.id === t.id ? ' on' : ''}${isAgent(first) && ['fable', 'sonnet'].includes(modelFamily(first)) ? ' m-' + modelFamily(first) : ''}" data-act="wtab" data-t="${esc(t.id)}">${isAgent(first) ? I_AGENT : I_TERM}<span>${esc(name)}</span>${isAgent(first) && !new RegExp(modelFamily(first) || '^$', 'i').test(name) ? modelTag(first) : ''}${costTag(t.terminals.reduce((n, x) => n + (x.cost || 0), 0))}${udot(t.unread)}${statusMark(t.status)}<button class="x" data-act="closetab" data-s="${esc(s.id)}" data-t="${esc(t.id)}" title="Close tab">×</button></div>`;
+    const name = isAgent(first) ? shortName(t.name, first) : t.name || String(t.index);
+    h += `<div class="tpill${act && act.t.id === t.id ? ' on' : ''}${isAgent(first) && ['fable', 'sonnet'].includes(modelFamily(first)) ? ' m-' + modelFamily(first) : ''}" data-act="wtab" data-t="${esc(t.id)}">${isAgent(first) ? I_AGENT : I_TERM}<span>${esc(name)}</span>${isAgent(first) ? modelTag(first) : ''}${costTag(t.terminals.reduce((n, x) => n + (x.cost || 0), 0))}${udot(t.unread)}${statusMark(t.status)}<button class="x" data-act="closetab" data-s="${esc(s.id)}" data-t="${esc(t.id)}" title="Close tab">×</button></div>`;
   }
-  h += '<span class="flex"></span>';
+  h += '</div>';
   if (p) h += `<div class="newwrap"><button class="ghost" data-act="wnew" title="New tab">＋</button><div class="newmenu" id="newmenu"><div data-act="new" data-kind="claude">${I_AGENT} Claude Code</div><div data-act="new" data-kind="fable">${I_AGENT} Claude Code · <span class="mtag fable">Fable</span></div><div data-act="new" data-kind="sonnet">${I_AGENT} Claude Code · <span class="mtag sonnet">Sonnet</span></div><div data-act="new" data-kind="shell">${I_TERM} Shell</div></div></div>`;
   if (p) h += `<button class="pill-btn${wpanelOn ? ' on' : ''}" id="wchanges" data-act="wpanel" title="Show or hide Changes">${I_BRANCH}Changes</button>`;
   return h;
@@ -130,7 +133,7 @@ function layoutHtml(n) {
   return `<div class="tcard" style="${grow}" data-addr="${esc(n.t)}"><div class="chead"></div><div class="cbody"></div></div>`;
 }
 function cardHead(x) {
-  return `${isAgent(x) ? I_AGENT : I_TERM}<b>${esc(progName(x))}</b>${modelTag(x)}<span class="cwd">${esc(short(x.cwd))}</span>${costTag(x.cost)}<span class="flex"></span><span class="sub">${esc(x.ask || x.msg || '')}</span>${statusMark(x.status)}<span class="addr">${esc(x.address)}</span>`;
+  return `${isAgent(x) ? I_AGENT : I_TERM}<b>${esc(progName(x))}</b>${modelTag(x)}${costTag(x.cost)}<span class="cwd">${esc(short(x.cwd))}</span><span class="flex"></span><span class="sub">${esc(x.ask || x.msg || (isAgent(x) ? x.title : '') || '')}</span>${statusMark(x.status)}<span class="addr">${esc(x.address)}</span>`;
 }
 function statusHtml(p, spaces) {
   const terms = state.spaces.flatMap((s) => s.tabs.flatMap((t) => t.terminals)), agents = terms.filter(isAgent);
@@ -186,7 +189,12 @@ function renderWide() {
   const spaces = shownSpaces(), act = activeTab(spaces), p = view.kind === 'p' ? state.projects[+view.id] : null;
   const side = $('#wside'); side.innerHTML = sideHtml(); bind(side);
   side.querySelectorAll('details.sfold').forEach((d) => (d.ontoggle = () => { try { localStorage.setItem('hm-fold-' + d.dataset.fold, d.open ? '1' : '0'); } catch {} }));
-  const tabs = $('#wtabs'); tabs.innerHTML = tabsBarHtml(spaces, act); bind(tabs);
+  // The pills scroll on their own between the project's name and the + / Changes buttons; a re-render keeps the place
+  // while the pointer is over them, otherwise the shown tab stays in view.
+  const tabs = $('#wtabs'), was = $('#wtscroll'), left = was ? was.scrollLeft : 0, actId = act ? act.t.id : '';
+  tabs.innerHTML = tabsBarHtml(spaces, act); bind(tabs);
+  const ts = $('#wtscroll'); if (ts) { ts.scrollLeft = left; const on = ts.querySelector('.tpill.on'); if (on && (tabs.dataset.act !== actId || !tabs.matches(':hover'))) on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  tabs.dataset.act = actId;
   tabs.querySelectorAll('.tpill .x').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); acts.closetab(b); }));
   $('#wstatus').innerHTML = statusHtml(p, spaces);
 
@@ -258,6 +266,7 @@ const wideActs = {
   wtasks() { sheetList = wideActs.wtasks; sheetPrev = null; openSheet('Tasks', '<div id="tbody"></div>'); if (tk.data) renderTasks(); loadTasks(true); },
   wprs() { sheetList = wideActs.wprs; sheetPrev = null; openSheet(wb.repo && wb.repo.host && !wb.repo.github ? 'Merge requests' : 'Pull requests', '<div id="prbody"></div>'); if (pr.list) renderPrs(); loadPrs(true); },
   wai() { sheetList = null; sheetPrev = null; openSheet('AI models', '<div id="aibody" class="fbody"></div>'); renderAi(); },
+  wfont(el) { setTermFont(termFont() + +el.dataset.d); },
   wtab(el, e) { if (e && e.target.closest('.x')) return; selectTab(el.dataset.t); },
   wnew(el, e) { e.stopPropagation(); $('#newmenu').classList.toggle('on'); },
   wbranch() { if (!wpanelOn) wideActs.wpanel(); const d = $('#fbranch'); if (d) { d.open = !d.open; if (d.open) d.scrollIntoView({ block: 'nearest' }); } },

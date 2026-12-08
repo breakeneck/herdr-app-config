@@ -198,16 +198,21 @@ details.sfold{margin-top:12px;border-top:1px solid var(--border);padding-top:4px
 details.sfold>summary{list-style:none;display:flex;align-items:center;gap:6px;height:32px;padding:0 8px;font-size:12px;color:var(--dim);cursor:pointer}
 details.sfold>summary::-webkit-details-marker{display:none}
 details.sfold .mark{width:10px;font-size:9px}details.sfold .mark::before{content:"▸"}details.sfold[open] .mark::before{content:"▾"}
-.sfoot{margin-top:auto;padding-top:10px;display:flex;flex-direction:column;align-items:flex-start;border-top:1px solid var(--border)}
+.sfoot{margin-top:auto;padding-top:10px;display:flex;align-items:center;gap:2px;border-top:1px solid var(--border)}
+.sfoot b{min-width:22px;text-align:center;font-size:12px;font-weight:600;color:var(--muted)}
 /* tab bar */
-#wtabs{flex:none;display:flex;align-items:center;gap:6px;height:46px;padding:0 10px;overflow-x:auto}
+#wtabs{flex:none;display:flex;align-items:center;gap:6px;height:46px;padding:0 10px}
+.tscroll{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:100%;overflow-x:auto;scrollbar-width:none}.tscroll::-webkit-scrollbar{display:none}
+.wtitle{flex:none;display:flex;align-items:center;gap:8px;max-width:30%;margin-right:4px;font-size:15px;min-width:0}.wtitle b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pill-btn,.tpill{flex:none;display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--fg);font-size:14px;cursor:pointer;white-space:nowrap}
 .pill-btn .ico,.tpill .ico{width:14px;height:14px;color:var(--muted)}
 .tpill{background:transparent;border-color:transparent;color:var(--muted)}
 .tpill:hover{background:var(--raised)}
 .tpill.on{background:var(--bg);border-color:var(--border);color:var(--fg)}
-.tpill .x{padding:0 4px;border:0;background:transparent;color:var(--dim);font-size:16px;line-height:1;visibility:hidden}
-.tpill:hover .x,.tpill.on .x{visibility:visible}
+.tpill{position:relative}
+.tpill .x{padding:0 4px;border:0;background:transparent;color:var(--dim);font-size:16px;line-height:1;display:none}
+.tpill.on .x{display:block}
+.tpill:not(.on):hover .x{display:block;position:absolute;right:3px;top:50%;transform:translateY(-50%);padding:3px 6px;border-radius:6px;background:var(--raised)}
 .newwrap{position:relative}
 .newmenu{display:none;position:absolute;right:0;top:36px;z-index:30;min-width:180px;padding:4px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.15)}
 .newmenu.on{display:block}
@@ -246,7 +251,7 @@ details.sfold .mark{width:10px;font-size:9px}details.sfold .mark::before{content
 /* add-project page and dialogs on a wide screen */
 body.wide #app[data-v=add]{max-width:720px;margin:0 auto;height:auto;overflow:auto}
 body.wide .fbfoot{max-width:720px;margin:0 auto}
-body.wide #app[data-v=add]{height:100vh;overflow-y:auto}
+body.wide #app[data-v=add]{height:calc(100vh / var(--z,1));overflow-y:auto}
 body.wide .sheet{inset:6vh 0 auto 0;margin:0 auto;width:min(820px,92vw);height:88vh;border:1px solid var(--border);border-radius:12px;box-shadow:0 0 0 100vmax rgba(0,0,0,.35),0 20px 60px rgba(0,0,0,.3);overflow:hidden}
 .wsplit{position:absolute;top:0;bottom:30px;width:9px;z-index:10;cursor:col-resize;touch-action:none}
 .wsplit[data-k=ws]{left:calc(var(--ws,268px) - 5px)}
@@ -345,6 +350,7 @@ button.sonnetbtn{border-color:var(--sonnet);color:var(--sonnet)}
 .termscreen header.bar h1{display:flex;flex-direction:column;min-width:0;line-height:1.2}
 .termscreen header.bar h1 .tl1,.termscreen header.bar h1 .tl2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .termscreen header.bar h1 .tl2{font-size:12px;font-weight:400;color:var(--muted)}
+.termscreen header.bar h1 .tl1 .sub{font-size:11px;font-weight:400;color:var(--dim)}
 /* Send tapped while dictating: stop, transcribe, send; everything else waits */
 .termscreen.sending .keys button,.termscreen.sending #micbtn,.termscreen.sending #attbtn{pointer-events:none;opacity:.4}
 .termscreen.sending .micbtn.rec,.termscreen.sending .micbtn.busy{animation:none}
@@ -373,3 +379,7 @@ button.sonnetbtn{border-color:var(--sonnet);color:var(--sonnet)}
 #tfont{font-weight:600;font-size:15px}
 #tfont.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .keys [data-k=up],.keys [data-k=down]{font-size:18px;font-weight:600}
+
+/* One font size for everything: --z follows the terminal font size (setTermFont). The terminals themselves take the
+   size directly; the rest of the interface is zoomed part by part, so the fixed shells (100vh, the splitters) stay put. */
+#app:not([data-v="t"]):not([data-v="wide"]),.sheet>header.bar,#sheetbody,#toast,.termscreen>header.bar h1,.termscreen .sendwrap,#wside,#wtabs,#wpanel,#wstatus,.chead,.wempty{zoom:var(--z,1)}
