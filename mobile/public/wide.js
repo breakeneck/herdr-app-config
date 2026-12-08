@@ -162,7 +162,7 @@ function panelHtml() {
     <div id="tabs" hidden></div>
     <details class="fold" id="fchanges" data-fold="wchanges" open><summary></summary>
     <div id="changes"><div id="callrow"></div><div id="clist"><div class="cnote">Loading changes…</div></div>
-    <div class="commit"><textarea id="cmsg" rows="2" placeholder="Commit message" autocomplete="off"></textarea><div class="crow"><button id="cgen" data-act="gen" disabled>✦ Generate</button><span class="sub" id="cinfo"></span><button id="cbtn" data-act="commit" disabled>Commit</button></div><div class="sub" id="cgenm"></div></div></div></details>
+    ${commitBox()}</div></details>
   </div>`;
 }
 

@@ -159,6 +159,16 @@ function loadProjects() {
 // ---------- git ----------
 const gitInfo = new Map(); // path -> {branch, ahead, behind, dirty}
 async function git(dir, args) { return run('git', ['-C', dir, ...args]); }
+// Push like wb-changes (log.js pushPlan): a plain push when the upstream is the same-named branch on the branch's
+// remote; otherwise push to the same-named branch there (origin by default) and track it. Never prompts.
+async function pushBranch(dir) {
+  const [head, up] = await Promise.all([git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), git(dir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])]);
+  const branch = head.stdout.trim();
+  if (!head.ok || branch === 'HEAD') return { ok: false, stdout: '', stderr: 'Not on a branch (detached HEAD): nothing to push' };
+  const remote = (await git(dir, ['config', 'branch.' + branch + '.remote'])).stdout.trim() || 'origin';
+  const args = up.ok && up.stdout.trim() === remote + '/' + branch ? ['push'] : ['push', '-u', remote, 'HEAD:refs/heads/' + branch];
+  return run('git', ['-C', dir, ...args], { timeout: 600000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+}
 async function pollGit() {
   await Promise.all(projects.map(async (p) => {
     const r = await git(p.path, ['status', '--porcelain=v2', '--branch']);
@@ -632,17 +642,21 @@ async function handleApi(req, res, url) {
       const r = await git(ch.root, args);
       if (!r.ok) { pollGit(); return send(res, 409, { error: 'Commit failed: ' + (r.stderr || r.stdout).trim() }); }
     }
+    // Commit & Push: the commit stands even when the push fails; the answer says which.
+    let pushed = false, pushError = '';
+    if (body.push) { const r = await pushBranch(ch.root); pushed = r.ok; if (!r.ok) pushError = (r.stderr || r.stdout).trim() || 'git push failed'; }
     pollGit();
-    return send(res, 200, { ok: true });
+    return send(res, 200, { ok: true, pushed, pushError });
   }
   if (p === '/api/git') {
     const pr = projectByIdx(body.project); if (!pr) return send(res, 404, { error: 'no project' });
     const b = String(body.branch || '');
-    if (/^-|\s|\.\.|[~^:?*\[\\]/.test(b) && body.action !== 'pull' && body.action !== 'fetch') return send(res, 400, { error: 'bad branch name' });
+    if (/^-|\s|\.\.|[~^:?*\[\\]/.test(b) && !['pull', 'fetch', 'push'].includes(body.action)) return send(res, 400, { error: 'bad branch name' });
     let r;
     const a = body.action;
     if (a === 'pull') r = await git(pr.path, ['pull', '--ff-only']);
     else if (a === 'fetch') r = await git(pr.path, ['fetch', '--prune']);
+    else if (a === 'push') r = await pushBranch(pr.path);
     else if (a === 'new') r = await git(pr.path, ['checkout', '-b', b]);
     else if (a === 'checkout') {
       const hasLocal = (await git(pr.path, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + b])).ok;

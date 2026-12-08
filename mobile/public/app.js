@@ -180,10 +180,19 @@ function project() {
   <div id="tabs">${p.open ? tabsHtml(sp) : '<div class="empty">No open space. The buttons create one.</div>'}</div>
   ${fold('changes', '<span class="ft">Changes</span><span class="pill" id="ccount"></span>',
     `<div id="changes"><div id="callrow"></div><div id="clist"><div class="cnote">Loading changes…</div></div>
-    <div class="commit"><textarea id="cmsg" rows="2" placeholder="Commit message" autocomplete="off"></textarea><div class="crow"><button id="cgen" data-act="gen" disabled>✦ Generate</button><span class="sub" id="cinfo"></span><button id="cbtn" data-act="commit" disabled>Commit</button></div><div class="sub" id="cgenm"></div></div></div>`)}
+    ${commitBox()}</div>`)}
   ${fold('tasks', '<span class="ft">Tasks</span><span class="pill" id="tcount"></span>', '<div id="tbody"></div>')}
   ${fold('prs', `<span class="ft">${'Pull requests'}</span><span class="pill" id="prcount"></span>`, '<div id="prbody"></div>')}
   ${fold('ai', '<span class="ft">AI models</span>', '<div id="aibody" class="fbody"></div>')}`;
+}
+// The commit box, the same on the phone and in the wide panel. Like wb-changes: Push pushes the branch (↑N = commits
+// not pushed yet), ▾ switches the Commit button between Commit and Commit & Push (remembered).
+const commitPush = () => { try { return localStorage.getItem('hm-commit-action') === 'push'; } catch { return false; } };
+const commitLabel = () => (commitPush() ? 'Commit & Push' : 'Commit');
+const pushLabel = (g) => 'Push' + (g && g.ahead ? ' ↑' + g.ahead : '');
+function commitBox() {
+  const p = state.projects[+view.id] || {};
+  return `<div class="commit"><textarea id="cmsg" rows="2" placeholder="Commit message" autocomplete="off"></textarea><div class="crow"><button id="cgen" data-act="gen" disabled>✦ Generate</button><span class="sub" id="cinfo"></span><button id="cpush" class="plain" data-act="push" title="Push this branch to its remote">${pushLabel(p.git)}</button><span class="cgroup"><button id="cbtn" data-act="commit" disabled>${commitLabel()}</button><button id="cmode" data-act="commitmode" title="Commit, or Commit and Push" aria-label="Commit, or Commit and Push">▾</button></span></div><div class="sub" id="cgenm"></div></div>`;
 }
 let lastGit = '';
 function enterProject() {
@@ -204,6 +213,7 @@ function updateProjectLive() {
   const sp = p.spaces.map(spaceById).filter(Boolean);
   $('#tabs').innerHTML = p.open ? tabsHtml(sp) : '<div class="empty">No open space. The buttons create one.</div>';
   $('#pgit').innerHTML = gitLine(p.git) || 'Branch';
+  const pb = $('#cpush'); if (pb && !pb.disabled) pb.textContent = pushLabel(p.git);
   bind($('#tabs'));
   const g = JSON.stringify(p.git || null);
   if (g !== lastGit) { lastGit = g; loadChanges(); }
@@ -277,7 +287,7 @@ async function loadBranches(msg) {
   const r = await api('/api/branches?project=' + view.id);
   if (!r.ok) { el.textContent = r.error || 'failed'; return; }
   const row = (b, remote) => `<div class="branch ${b === r.current ? 'cur' : ''}"><span style="flex:1;overflow:hidden;text-overflow:ellipsis">${esc(b)}${remote ? ' <span class="tag">origin</span>' : ''}</span>${b === r.current ? '' : `<button data-act="co" data-b="${esc(b)}">Checkout</button>`}</div>`;
-  el.innerHTML = `<div class="actions" style="padding:0 0 10px"><button data-act="pull">Pull</button><button data-act="fetch">Fetch</button></div>
+  el.innerHTML = `<div class="actions" style="padding:0 0 10px"><button data-act="pull">Pull</button><button data-act="fetch">Fetch</button><button data-act="push">Push</button></div>
     <div style="display:flex;gap:6px;margin-bottom:8px"><input type="text" id="nb" placeholder="New branch name" autocapitalize="off" autocomplete="off"><button data-act="nbranch">Create</button></div>
     <div id="gitout">${msg || ''}</div>
     ${subFold('blocal', 'Local', r.local.length, `<div class="blist">${r.local.map((b) => row(b)).join('')}</div>`)}
@@ -344,17 +354,25 @@ const acts = {
     const m = $('#cmsg'), msg = m.value.trim(), paths = chg.files.filter((f) => !chg.unc.has(f.path)).map((f) => f.path);
     if (!msg || !paths.length || chg.busy) return;
     chg.busy = true; commitState(); $('#cbtn').textContent = 'Committing…';
-    const r = await api('/api/commit', { project: +view.id, message: msg, paths });
+    const push = commitPush();
+    if (push) $('#cbtn').textContent = 'Commit & Push…';
+    const r = await api('/api/commit', { project: +view.id, message: msg, paths, push });
     chg.busy = false;
     if (!$('#cbtn')) return;
-    $('#cbtn').textContent = 'Commit';
-    if (r.ok) { m.value = ''; api('/api/commit-draft', { project: +view.id, text: '' }); toast('Committed', 1500); } else toast(r.error || 'Commit failed', 8000);
+    $('#cbtn').textContent = commitLabel();
+    if (r.ok) { m.value = ''; api('/api/commit-draft', { project: +view.id, text: '' }); if (r.pushError) toast('Committed, but push failed: ' + r.pushError, 10000); else toast(r.pushed ? 'Committed and pushed' : 'Committed', 1500); } else toast(r.error || 'Commit failed', 8000);
     commitState();
     chg.sig = ''; loadChanges();
   },
   co(el) { gitAct({ action: 'checkout', branch: el.dataset.b }, 'Checkout'); },
   costash(el) { gitAct({ action: 'checkout', branch: el.dataset.b, stash: true }, 'Stash & checkout'); },
   pull() { gitAct({ action: 'pull' }, 'Pull'); },
+  async push() {
+    const b = $('#cpush'); if (b) { if (b.disabled) return; b.disabled = true; b.textContent = 'Pushing…'; }
+    await gitAct({ action: 'push' }, 'Push');
+    const nb = $('#cpush'); if (nb) { nb.disabled = false; nb.textContent = pushLabel((state.projects[+view.id] || {}).git); }
+  },
+  commitmode() { try { localStorage.setItem('hm-commit-action', commitPush() ? 'commit' : 'push'); } catch {} const b = $('#cbtn'); if (b && !chg.busy) b.textContent = commitLabel(); toast('The button now does: ' + commitLabel(), 1500); },
   fetch() { gitAct({ action: 'fetch' }, 'Fetch'); },
   nbranch() { const b = $('#nb').value.trim(); if (b) gitAct({ action: 'new', branch: b }, 'Create branch'); },
 };
