@@ -154,7 +154,9 @@ const clean = (text) => String(text ?? "").replace(/^```[^\n]*\n/, "").replace(/
 // Starts `cmd` through the person's interactive shell, so shell functions, aliases and PATH set up
 // in ~/.bashrc (nvm, a `claude` function picking an account per folder) work as in a terminal.
 // sh -c: $0 = cmd, $@ = args; the shell gets them as its own $0 / $@ (fish: $argv), unquoted nowhere.
-const VIA_SHELL = `case "\${SHELL##*/}" in fish) exec "$SHELL" -ic '$argv' "$0" "$@" ;; *) exec "\${SHELL:-/bin/sh}" -ic '"$0" "$@"' "$0" "$@" ;; esac`;
+// No $SHELL (a core started by a service manager has none): the login shell from the user database,
+// else bash, else sh. A plain sh never reads ~/.bashrc, so a `claude` function there went missing.
+const VIA_SHELL = `s="\${SHELL:-$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)}"; [ -x "$s" ] || s="$(command -v bash || echo /bin/sh)"; case "\${s##*/}" in fish) exec "$s" -ic '$argv' "$0" "$@" ;; *) exec "$s" -ic '"$0" "$@"' "$0" "$@" ;; esac`;
 
 // exec; a CLI that doesn't start on its own (only a shell function, or on the shell's PATH) is
 // retried through the interactive shell; one missing there too says so plainly.
