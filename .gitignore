@@ -31,3 +31,5 @@ local-projects.json
 shared.json
 # Herdr click state per layout (sizes, shown/hidden): personal
 layouts/.state/
+shared.json.*
+update-notes-cache.md
