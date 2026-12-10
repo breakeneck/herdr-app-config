@@ -324,7 +324,7 @@ export class Trello {
             meta("Due", c.due ? `${when(c.due)}${c.dueComplete ? " · done" : ""}` : null), meta("Activity", when(c.dateLastActivity))].filter(Boolean)))
           .child(div().h(1).bg(t.border))
           // Trello descriptions are markdown already.
-          .child(c.desc ? TextView.markdown(`desc-${c.id}`, c.desc) : div().text_color(t.dim).child("No description"))
+          .child(c.desc ? TextView.markdown(`desc-${c.id}`, c.desc).selectable() : div().text_color(t.dim).child("No description"))
           .children((c.checklists ?? []).map((cl) => v_flex().gap(3)
             .child(div().text_size(11).font_semibold().text_color(t.dim).child(`${cl.name.toUpperCase()} · ${cl.checkItems.filter((i) => i.state === "complete").length}/${cl.checkItems.length}`))
             .children([...cl.checkItems].sort((a, b) => a.pos - b.pos).map((i) => h_flex().gap(8).items_center().text_size(12)
@@ -335,6 +335,6 @@ export class Trello {
             .child(div().text_size(11).font_semibold().text_color(t.dim).child(`COMMENTS · ${c.actions.length}`))
             .children(c.actions.map((a) => v_flex().gap(4).p(10).rounded(8).bg(t.raised)
               .child(h_flex().gap(8).text_size(11).child(div().font_semibold().child(a.memberCreator?.fullName ?? "")).child(div().text_color(t.dim).child(when(a.date))))
-              .child(TextView.markdown(`c-${a.id}`, a.data?.text ?? "")))))));
+              .child(TextView.markdown(`c-${a.id}`, a.data?.text ?? "").selectable()))))));
   }
 }

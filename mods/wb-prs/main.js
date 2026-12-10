@@ -445,7 +445,7 @@ export default class Prs extends View {
           .child(v_flex().gap(5).children([meta("Author", d.author), meta("Branches", `${d.from} → ${d.to}`), meta("Opened", when(d.created)),
             meta("Approved by", d.approvedBy.length ? d.approvedBy.join(", ") : "nobody yet")].filter(Boolean)))
           .child(div().h(1).bg(t.border))
-          .child(d.body.trim() ? TextView.markdown(`pr-desc-${pr.number}`, d.body) : div().text_color(t.dim).child("No description"))
+          .child(d.body.trim() ? TextView.markdown(`pr-desc-${pr.number}`, d.body).selectable() : div().text_color(t.dim).child("No description"))
           .when(Boolean(this.reviewError), (e) => e.child(div().text_size(12).text_color(t.ansi1).child(this.reviewError)))
           // The AI review as a draft: edit it, then post it as a comment (or regenerate / discard).
           .when(Boolean(this.draftInfo()) || this.reviewing, (e) => e.child(v_flex().gap(8).p(10).rounded(8).border_1().border_color(t.accent).bg(t.raised)
@@ -464,7 +464,7 @@ export default class Prs extends View {
             .children(d.comments.map((c) => v_flex().gap(4).p(10).rounded(8).bg(t.raised)
               .child(h_flex().gap(8).text_size(11).child(div().font_semibold().child(c.author ?? "")).child(div().text_color(t.dim).child(when(c.at)))
                 .when(Boolean(c.extra), (e) => e.child(div().text_color(t.muted).child(c.extra))))
-              .when(Boolean(c.body), (e) => e.child(TextView.markdown(`pr-c-${c.id}`, c.body))))))))
+              .when(Boolean(c.body), (e) => e.child(TextView.markdown(`pr-c-${c.id}`, c.body).selectable())))))))
       .when(Boolean(menu), (e) => e.child(menu));
   }
 

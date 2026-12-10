@@ -1,24 +1,32 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextView } from "gpui-base";
-import { exec, theme, shared, setShared, props, openOverlay, closeOverlay, spaces, panes, focused } from "herdr";
+import { exec, theme, shared, setShared, props, openOverlay, closeOverlay, spaces, panes, focused, appHome } from "herdr";
+import * as fs from "fs/promises";
 import * as S from "./section.js";
 import { Trello, trelloAccount } from "./trello.js";
 import { fileCache } from "./cache.js";
 import { getSecret, findSecret, setSecret, supported as secretsSupported, UNSUPPORTED } from "./secrets.js";
 import { Buffer } from "buffer";
 
-// My open Jira issues grouped by their board's columns ("folders": To Do, In Progress, ...), in the
-// board's column order and rank order within a column, like the board itself; plus the project's backlog.
+// The project's Jira board grouped by its columns ("folders": To Do, In Progress, QA, Done), in the
+// board's column order and rank order within a column, like the board itself (Agile API, Done only from
+// the last 14 days); or "Only mine": my open issues grouped by the same columns. A scrum board also
+// gets a backlog group (kanban: none).
 // Click selects an issue; drag it onto another column to move it there (a Jira transition);
 // right-click: Go to Jira, Copy key.
-// Accounts: shared "wb.tasks.accounts".jira = [{ id: "<host>|<email>", site, email, base, project }] (no
-// secrets); each one's API token in the macOS Keychain (service herdr-jira, account = that id).
+// Accounts: shared "wb.tasks.accounts".jira = [{ id: "<host>|<email>", site, email, base, project,
+// board: { id, name, type }, show: "board" | "mine" }] (no secrets); each one's API token in the
+// macOS Keychain (service herdr-jira, account = that id). Project / board / show: the ⚙ form.
 // Nothing personal is in this repo.
 // ponytail: an API token, not OAuth — OAuth needs a registered app with a secret and a local
 // redirect server, which a mod can't host.
 const TOKEN_PAGE = "https://id.atlassian.com/manage-profile/security/api-tokens";
 const MINE_JQL = "assignee = currentUser() AND statusCategory != Done ORDER BY Rank ASC";
 const backlogJql = (project) => `project = "${project}" AND sprint is EMPTY AND statusCategory != Done ORDER BY rank ASC`;
+// The board's own issues (Done only from the last 14 days, as a kanban board shows them); a scrum
+// board: its open sprints (its backlog is the separate group).
+const boardJql = (type) => type === "scrum" ? "sprint in openSprints() ORDER BY Rank ASC"
+  : "statusCategory != Done OR statusCategoryChangedDate >= -14d ORDER BY Rank ASC";
 const SERVICE = "herdr-jira";
 const SETTINGS = "jira.settings";
 
@@ -32,6 +40,30 @@ const jiraId = (site, email) => `${site.replace(/^https?:\/\//, "")}|${email.toL
 function upsertJira(acc) {
   const all = shared(ACCOUNTS) ?? {}, list = all.jira ?? [];
   setShared(ACCOUNTS, { ...all, jira: list.some((a) => a.id === acc.id) ? list.map((a) => (a.id === acc.id ? acc : a)) : [...list, acc] });
+}
+
+// An image attachment, downloaded once into data/wb-tasks/att/ (Jira serves it only with the
+// account's auth, so the UI can't load the URL itself). fetch has no binary body: curl does it, the
+// auth header in a 0600 file next to it (not on the command line, where `ps` would show it).
+// Returns { file (relative to the app home, what image() takes), w, h } or null.
+const ATT = "data/wb-tasks/att";
+async function attachmentFile(a, auth) {
+  const ext = (a.filename.match(/\.(png|jpe?g|gif|webp|bmp|svg)$/i)?.[1] ?? "png").toLowerCase();
+  const rel = `${ATT}/${a.id}.${ext}`, abs = `${appHome()}/${rel}`;
+  const size = async () => {
+    const r = await exec("sips", ["-g", "pixelWidth", "-g", "pixelHeight", abs]).catch(() => null);
+    const w = Number(r?.stdout.match(/pixelWidth: (\d+)/)?.[1]), h = Number(r?.stdout.match(/pixelHeight: (\d+)/)?.[1]);
+    return { file: rel, w: w || 320, h: h || 200 };
+  };
+  if (await fs.exists(abs)) return size();
+  await fs.mkdir(`${appHome()}/${ATT}`, { recursive: true });
+  const hdr = `${appHome()}/${ATT}/.h-${a.id}`;
+  await fs.writeFile(hdr, `Authorization: ${auth}\n`);
+  try {
+    await exec("chmod", ["600", hdr]);
+    const r = await exec("curl", ["-sfL", "--max-time", "30", "-H", `@${hdr}`, "-o", abs, a.content], { timeout: 35000 });
+    return r.code === 0 && (await fs.exists(abs)) ? size() : null;
+  } finally { await fs.unlink(hdr).catch(() => {}); }
 }
 
 // An account's email and auth header, or null (no token saved for it).
@@ -64,15 +96,19 @@ async function findBase(site, auth) {
   throw rejected;
 }
 
-// A project's board: its columns in board order ([{ name, statuses: [status id] }]) and the
-// field it estimates with (Story point estimate: "customfield_10016", or "timeoriginalestimate"),
-// or null without a board. The board that belongs to the project (its location) wins over one
-// that merely shows it.
-async function boardConfig(base, auth, project) {
-  const { values = [] } = await jira(base, auth, `/rest/agile/1.0/board?projectKeyOrId=${encodeURIComponent(project)}&maxResults=50`);
-  const board = values.find((b) => b.location?.projectKey === project) ?? values[0];
-  if (!board) return null;
-  const cfg = await jira(base, auth, `/rest/agile/1.0/board/${board.id}/configuration`);
+// A project's boards, the one that belongs to the project (its location) preferred over one that
+// merely shows it; a board as saved on the account.
+const projectBoards = async (base, auth, project) => (await jira(base, auth, `/rest/agile/1.0/board?projectKeyOrId=${encodeURIComponent(project)}&maxResults=50`)).values ?? [];
+const pickBoard = (boards, project) => boards.find((b) => b.location?.projectKey === project) ?? boards[0] ?? null;
+const briefBoard = (b) => b ? { id: b.id, name: b.name, type: b.type } : null;
+
+// A board's columns in board order ([{ name, statuses: [status id] }]) and the field it estimates
+// with (Story point estimate: "customfield_10016", or "timeoriginalestimate"), or null without a
+// board. Without a board id: the project's own board (see pickBoard).
+async function boardConfig(base, auth, project, boardId) {
+  const id = boardId ?? pickBoard(await projectBoards(base, auth, project), project)?.id;
+  if (id == null) return null;
+  const cfg = await jira(base, auth, `/rest/agile/1.0/board/${id}/configuration`);
   return {
     columns: (cfg.columnConfig?.columns ?? []).map((c) => ({ name: c.name, statuses: (c.statuses ?? []).map((x) => String(x.id)) })),
     estimate: cfg.estimation?.type === "field" ? cfg.estimation.field?.fieldId ?? null : null,
@@ -135,7 +171,8 @@ function adf(node, depth = 0) {
     case "date": return new Date(Number(node.attrs?.timestamp)).toLocaleDateString();
     case "status": return `\`${node.attrs?.text ?? ""}\``;
     case "inlineCard": case "blockCard": case "embedCard": return node.attrs?.url ? `<${node.attrs.url}>` : "";
-    case "mediaSingle": case "mediaGroup": case "media": case "mediaInline": return "*[attachment — open in Jira]*";
+    case "mediaSingle": case "mediaGroup": return kids(node, "\n");
+    case "media": case "mediaInline": return `*[${node.attrs?.alt || "attachment"} — see Attachments]*`;
     case "table": {
       const rows = (node.content ?? []).map((r) => (r.content ?? []).map((c) => kids(c, " ").replace(/\|/g, "\\|").replace(/\n/g, " ")));
       if (!rows.length) return "";
@@ -178,12 +215,11 @@ export default class Jira extends View {
     // `${on}|${cwd}` -> repo key, under "tasks:remotes" (wb-prs's "remotes" objects once landed in this
     // store under the plain name); the old key is read once, and entries that aren't a key are dropped.
     this.remotes = new Map();
-    this.loc = null; this.repo = null; this.picking = false; this.trelloForm = false; this.choosing = false; this.jform = null;
+    this.collapsed = new Set(store.get("jira:collapsed", [])); this.loc = null; this.repo = null; this.picking = false; this.trelloForm = false; this.choosing = false; this.jform = null;
     this.press = null; this.dragging = false; // a pressed issue row, and whether it's being dragged
     this.saving = false; this.formError = null; this.query = "";
     const input = (placeholder) => { const s = InputState.new({ placeholder }); s.on("submit", (_e, cx) => this.save(cx)); return s; };
     this.site = input("https://your-company.atlassian.net");
-    this.project = input("Project key for the backlog, e.g. DA");
     this.email = input("Atlassian email");
     this.token = input("API token");
     this.token.set_masked(true);
@@ -226,8 +262,9 @@ export default class Jira extends View {
     const k = id ?? "-";
     if (!this.jst[k]) {
       const c = id ? store.get(`jira:cache:${id}`, null) : null;
-      const st = { issues: c?.issues ?? [], backlog: c?.backlog ?? [], columns: c?.columns ?? {}, estimate: c?.estimate ?? {}, at: c?.at ?? 0, verified: false, error: null, loading: false };
-      st.groups = this.group(st.issues, st.columns); st.count = st.issues.length;
+      const st = { issues: c?.issues ?? [], backlog: c?.backlog ?? [], columns: c?.columns ?? {}, estimate: c?.estimate ?? {}, at: c?.at ?? 0, project: c?.project ?? "",
+        board: c?.board ?? null, show: c?.show ?? "board", verified: false, error: null, loading: false };
+      st.groups = this.grp(st); st.count = st.issues.length;
       this.jst[k] = st;
     }
     return this.jst[k];
@@ -244,7 +281,7 @@ export default class Jira extends View {
       if (email && !email.includes("|")) {
         const id = jiraId(s.site, email);
         if (await setSecret(SERVICE, id, old.secret).then(() => true, () => false)) {
-          upsertJira({ id, site: s.site, email, base: s.base ?? s.site, project: s.project ?? "" });
+          upsertJira({ id, site: s.site, email, base: s.base ?? s.site, project: s.project ?? "", show: "mine" });
           const old = store.get("jira:cache", null);
           if (old) store.set(`jira:cache:${id}`, old);
           for (const [k, v] of Object.entries(sources)) if (v.kind === "jira" && !v.account) sources[k] = { kind: "jira", account: id };
@@ -293,13 +330,47 @@ export default class Jira extends View {
   }
   openTrelloCard(id) { openOverlay({ mod: "wb-tasks", kind: "dialog", width: 760, height: 0.85, props: { trelloCard: id, account: this.trello.account } }); }
 
-  // The Jira account form: "add" (empty) or "edit" the project's account (project key, a new token).
+  // The Jira account form: "add" (empty) or "edit" the project's account (project, board, what to
+  // show, a new token). jform.projects / boards: the dropdowns' options, once loaded; open: the dropdown shown.
   openJiraForm(mode, cx) {
     const acc = mode === "edit" ? jiraAccount(this.source().account) : null;
-    this.jform = { mode, id: acc?.id ?? null }; this.choosing = false; this.trelloForm = false;
-    this.site.set_value(acc?.site ?? ""); this.project.set_value(acc?.project ?? ""); this.email.set_value(acc?.email ?? "");
+    this.jform = { mode, id: acc?.id ?? null, project: acc?.project ?? "", board: acc?.board ?? null, show: acc?.show ?? "board",
+      projects: null, boards: null, open: null, conn: null, loading: false };
+    this.choosing = false; this.trelloForm = false;
+    this.site.set_value(acc?.site ?? ""); this.email.set_value(acc?.email ?? "");
     this.token.set_value(""); this.formError = null;
+    if (acc) this.loadProjects(cx, acc);
     cx.notify();
+  }
+
+  // The form's dropdown options: the site's projects (with the saved token, or the one typed), then
+  // the chosen project's boards.
+  loadProjects(cx, acc = null) {
+    const f = this.jform;
+    if (!f || f.loading) return;
+    const site = acc?.site ?? normalizeSite(this.site.value()), email = acc?.email ?? this.email.value().trim(), token = this.token.value().trim();
+    if (!/^https:\/\/[^\s/]+$/.test(site) || !/^\S+@\S+\.\S+$/.test(email)) { this.formError = "Enter the Jira URL and email first"; cx.notify(); return; }
+    f.loading = true; this.formError = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const auth = token ? basic(email, token) : (await credentials(jiraAccount(jiraId(site, email))))?.auth;
+        if (!auth) throw new Error("Paste the API token first");
+        const base = await findBase(site, auth);
+        const { values = [] } = await jira(base, auth, "/rest/api/3/project/search?maxResults=100&orderBy=name");
+        f.conn = { base, auth }; f.projects = values.map((p) => ({ key: p.key, name: p.name }));
+        if (!f.project && f.projects.length === 1) f.project = f.projects[0].key;
+        if (f.project) await this.loadBoards(f);
+      } catch (e) { this.formError = String(e.message ?? e); }
+      finally { f.loading = false; cx.notify(); }
+    });
+  }
+  async loadBoards(f) {
+    f.boards = null;
+    try {
+      f.boards = await projectBoards(f.conn.base, f.conn.auth, f.project);
+      // Keep the saved board while it is one of these; else the project's own (the only one).
+      if (!f.boards.some((b) => b.id === f.board?.id)) f.board = briefBoard(pickBoard(f.boards, f.project));
+    } catch (e) { f.boards = []; f.board = null; this.formError = String(e.message ?? e); }
   }
 
   refresh(cx, id = this.source().account) {
@@ -317,33 +388,57 @@ export default class Jira extends View {
           const base = await findBase(acc.site, creds.auth); st.verified = true;
           if (base !== acc.base) upsertJira({ ...acc, base });
         }
-        const base = jiraAccount(id)?.base ?? acc.site, project = acc.project;
-        // ponytail: first 100 of mine and 50 of the backlog; page with nextPageToken if that's ever too few.
+        const base = jiraAccount(id)?.base ?? acc.site;
+        let project = acc.project;
+        // No project key saved: a site with exactly one project means that one.
+        if (!project) {
+          const { values = [] } = await jira(base, creds.auth, "/rest/api/3/project/search?maxResults=2").catch(() => ({}));
+          if (values.length === 1) project = values[0].key;
+        }
+        // No board saved: the project's own, saved through the app's own store (editing shared.json
+        // under a running app gets overwritten).
+        let board = acc.board ?? null;
+        if (project && !board) board = briefBoard(pickBoard(await projectBoards(base, creds.auth, project).catch(() => []), project));
+        if (project !== acc.project || (board && !acc.board)) upsertJira({ ...(jiraAccount(id) ?? acc), project: project ?? "", board });
+        const boardMode = Boolean(project && board && (jiraAccount(id)?.show ?? acc.show) !== "mine");
+        st.project = project || ""; st.board = board; st.show = boardMode ? "board" : "mine";
+        // ponytail: first 100 of mine and 50 of the backlog (a board: up to 500); page with nextPageToken if that's ever too few.
         const fields = ["summary", "status", "issuetype", "labels", "project"];
         const search = (jql, fields, maxResults) => jira(base, creds.auth, "/rest/api/3/search/jql", { jql, fields, maxResults });
-        // Each project's board, once: its columns and its estimation field.
+        // Each project's board, once: its columns and its estimation field (the saved project's: its chosen board, every time).
         const learn = async (key) => {
-          if (key in st.columns && key in st.estimate) return;
-          const cfg = await boardConfig(base, creds.auth, key).catch(() => null);
+          if (key !== project && key in st.columns && key in st.estimate) return;
+          const cfg = await boardConfig(base, creds.auth, key, key === project ? board?.id : undefined).catch(() => null);
           st.columns[key] = cfg?.columns ?? null; st.estimate[key] = cfg?.estimate ?? null;
         };
         const estimates = () => [...new Set(Object.values(st.estimate).filter(Boolean))];
         if (project) await learn(project);
         const asked = estimates();
-        let [{ issues = [] }, { issues: backlog = [] }] = await Promise.all([
-          search(MINE_JQL, [...fields, ...asked], 100),
-          project ? search(backlogJql(project), ["summary", "status", "issuetype", "labels", ...asked], 50) : { issues: [] },
-        ]);
-       
-        for (const key of new Set(issues.map((i) => i.fields.project?.key).filter(Boolean))) await learn(key);
-       
-        // A project seen for the first time estimates with a field not asked for yet: ask again, once.
-        if (estimates().some((f) => !asked.includes(f))) ({ issues = [] } = await search(MINE_JQL, [...fields, ...estimates()], 100));
-        for (const i of issues) i.estimate = estimateText(i.fields, st.estimate[i.fields.project?.key]);
+        // A scrum board has a backlog group; a kanban one none.
+        const wantBacklog = Boolean(project && board?.type === "scrum");
+        const backlogP = wantBacklog ? search(backlogJql(project), ["summary", "status", "issuetype", "labels", ...asked], 50) : { issues: [] };
+        let issues = [];
+        if (boardMode) {
+          // The board's issues (its own filter), paged until all are in.
+          for (let startAt = 0; issues.length < 500;) {
+            const q = `jql=${encodeURIComponent(boardJql(board.type))}&fields=${[...fields, ...asked].join(",")}&maxResults=100&startAt=${startAt}`;
+            const r = await jira(base, creds.auth, `/rest/agile/1.0/board/${board.id}/issue?${q}`);
+            issues.push(...(r.issues ?? [])); startAt += (r.issues ?? []).length;
+            if (!r.issues?.length || startAt >= (r.total ?? 0)) break;
+          }
+        } else {
+          ({ issues = [] } = await search(MINE_JQL, [...fields, ...asked], 100));
+          for (const key of new Set(issues.map((i) => i.fields.project?.key).filter((k) => k && k !== project))) await learn(key);
+          // A project seen for the first time estimates with a field not asked for yet: ask again, once.
+          if (estimates().some((f) => !asked.includes(f))) ({ issues = [] } = await search(MINE_JQL, [...fields, ...estimates()], 100));
+        }
+        const { issues: backlog = [] } = await backlogP;
+        // A board's issues all estimate with the board's field (whatever project they are in).
+        for (const i of issues) i.estimate = estimateText(i.fields, st.estimate[boardMode ? project : i.fields.project?.key]);
         for (const i of backlog) i.estimate = estimateText(i.fields, st.estimate[project]);
-        st.issues = issues; st.groups = this.group(issues, st.columns);
+        st.issues = issues; st.groups = this.grp(st);
         st.backlog = backlog; st.count = issues.length; st.error = null; st.at = Date.now();
-        store.set(`jira:cache:${id}`, { issues, columns: st.columns, estimate: st.estimate, backlog, at: st.at });
+        store.set(`jira:cache:${id}`, { issues, columns: st.columns, estimate: st.estimate, backlog, project: st.project, board: st.board, show: st.show, at: st.at });
       } catch (e) {
         if (e.status === 401) { st.verified = false; st.error = "Jira rejected this account's token · edit it (⚙) to paste a new one"; }
         else st.error = String(e.message ?? e);
@@ -355,11 +450,10 @@ export default class Jira extends View {
   // a second login) and puts this project on it.
   save(cx) {
     if (this.saving) return;
-    const site = normalizeSite(this.site.value()), project = this.project.value().trim().toUpperCase();
+    const site = normalizeSite(this.site.value()), f = this.jform;
     const email = this.email.value().trim(), token = this.token.value().trim();
     const fail = (message) => { this.formError = message; cx.notify(); };
     if (!/^https:\/\/[^\s/]+$/.test(site)) return fail("Jira URL: https://<name>.atlassian.net");
-    if (project && !/^[A-Z][A-Z0-9_]*$/.test(project)) return fail("Project key: letters, digits and _ (like DA)");
     if (!/^\S+@\S+\.\S+$/.test(email)) return fail("Enter your Atlassian email");
     const id = jiraId(site, email), existing = jiraAccount(id);
     if (token ? /\s/.test(token) || token.length < 20 : !existing) return fail("Paste the API token (Open token page → Create API token → Copy)");
@@ -373,7 +467,8 @@ export default class Jira extends View {
           await setSecret(SERVICE, id, token);
           this.token.set_value("");
         }
-        upsertJira({ id, site, email, base, project });
+        // A project without a board (lists not loaded, or none on it) is resolved by the next refresh.
+        upsertJira({ ...(existing ?? {}), id, site, email, base, project: f?.project ?? "", board: f?.project ? f.board ?? null : null, show: f?.show ?? "board" });
         delete this.jst[id];
         this.setSource({ kind: "jira", account: id }, cx);
         this.refresh(cx, id);
@@ -401,7 +496,7 @@ export default class Jira extends View {
         .child(this.repo ? `Tasks for ${repoName}` : "Open a project folder to choose where its tasks come from"))
       .when(Boolean(this.repo), (e) => e
         .child(head("JIRA"))
-        .children(jiraAccounts().map((a) => row(`ja-${a.id}`, "mods/wb-tasks/jira.svg", a.email, a.site.replace(/^https?:\/\//, ""),
+        .children(jiraAccounts().map((a) => row(`ja-${a.id}`, "mods/wb-tasks/jira.svg", a.site.replace(/^https?:\/\//, ""), a.email,
           src.kind === "jira" && src.account === a.id, (_e, cx) => this.setSource({ kind: "jira", account: a.id }, cx))))
         .child(add("ja-add", "Add Jira account", (_e, cx) => this.openJiraForm("add", cx)))
         .child(head("TRELLO"))
@@ -416,9 +511,10 @@ export default class Jira extends View {
   // Board columns per project (projects with the most of my issues first). Issues keep Jira's rank
   // order inside a column. Every column is listed, even an empty one: it is somewhere to drop.
   // A status no column maps (a board without it) gets a group of its own at the end.
-  group(issues, columns) {
+  // `only`: a board's issues, all grouped by that one project's (the board's) columns.
+  group(issues, columns, only = null) {
     const byProject = new Map();
-    for (const i of issues) { const k = i.fields.project?.key ?? "?"; if (!byProject.has(k)) byProject.set(k, []); byProject.get(k).push(i); }
+    for (const i of issues) { const k = only ?? i.fields.project?.key ?? "?"; if (!byProject.has(k)) byProject.set(k, []); byProject.get(k).push(i); }
     const many = byProject.size > 1, groups = [];
     for (const [project, list] of [...byProject].sort((a, b) => b[1].length - a[1].length)) {
       const cols = columns[project] ?? [];
@@ -438,6 +534,8 @@ export default class Jira extends View {
     return groups;
   }
 
+  grp(st) { return this.group(st.issues, st.columns, st.show === "board" ? st.project : null); }
+
   // One issue, whole: fields, description and comments (ADF → markdown).
   loadDetail(cx) {
     this.detail = null; this.detailError = null;
@@ -447,10 +545,19 @@ export default class Jira extends View {
         if (!creds || !base) throw new Error("Jira isn't connected");
         // The estimation field: known from the list's cache, else asked of the project's board.
         const pk = this.detailKey.split("-")[0], known = store.get(`jira:cache:${acc.id}`, null)?.estimate ?? {};
-        const est = pk in known ? known[pk] : (await boardConfig(base, creds.auth, pk).catch(() => null))?.estimate ?? null;
-        const f = "summary,status,issuetype,priority,assignee,reporter,labels,description,comment,created,updated,parent,project" + (est ? `,${est}` : "");
+        const est = pk in known ? known[pk] : (await boardConfig(base, creds.auth, pk, pk === acc.project ? acc.board?.id : undefined).catch(() => null))?.estimate ?? null;
+        const f = "summary,status,issuetype,priority,assignee,reporter,labels,description,comment,attachment,created,updated,parent,project" + (est ? `,${est}` : "");
         this.detail = await jira(base, creds.auth, `/rest/api/3/issue/${encodeURIComponent(this.detailKey)}?fields=${f}`);
         this.detail.estimate = estimateText(this.detail.fields, est);
+        this.attFiles = {};
+        cx.notify();
+        // Images show in the panel once downloaded; the rest open in Jira.
+        for (const a of this.detail.fields.attachment ?? [])
+          if (/^image\//.test(a.mimeType ?? "")) {
+            this.attFiles[a.id] = await attachmentFile(a, creds.auth).catch(() => null);
+            cx.notify();
+          }
+        return;
       } catch (e) { this.detailError = String(e.message ?? e); }
       cx.notify();
     });
@@ -464,7 +571,18 @@ export default class Jira extends View {
       .cursor_pointer().hover((s) => s.bg(t.hover)).on_click(act).child(label);
     const meta = (label, value) => !value ? null : h_flex().gap(8).items_center().text_size(12)
       .child(div().w(72).flex_none().text_color(t.dim).child(label)).child(div().flex_1().min_w(0).truncate().child(value));
-    const comments = (f.comment?.comments ?? []).slice(-30);
+    const comments = (f.comment?.comments ?? []).slice(-30), atts = f.attachment ?? [], files = this.attFiles ?? {};
+    const kb = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+    const attView = (a) => {
+      const img = /^image\//.test(a.mimeType ?? ""), file = files[a.id];
+      const openIt = () => exec("open", [file ? `${appHome()}/${file.file}` : a.content]);
+      const k = file ? Math.min(1, 560 / file.w, 420 / file.h) : 1;
+      return v_flex().id(`att-${a.id}`).gap(4).cursor_pointer().on_click(openIt)
+        .when(img && Boolean(file), (e) => e.child(image(file.file).w(Math.round(file.w * k)).h(Math.round(file.h * k)).flex_none().rounded(6).border_1().border_color(t.border)))
+        .when(img && !(a.id in files), (e) => e.child(div().h(60).w(120).rounded(6).bg(t.raised).flex().items_center().justify_center().text_size(11).text_color(t.dim).child("Loading…")))
+        .child(h_flex().gap(6).text_size(12).hover((s) => s.text_color(t.accent))
+          .child(div().truncate().child(`📎 ${a.filename}`)).child(div().text_color(t.dim).child(kb(a.size ?? 0))));
+    };
     return v_flex().id("jira-issue").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .child(h_flex().h(44).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().text_size(12).text_color(t.dim).child(key))
@@ -485,13 +603,17 @@ export default class Jira extends View {
               meta("Estimate", d.estimate), meta("Priority", f.priority?.name), meta("Parent", f.parent ? `${f.parent.key} ${f.parent.fields?.summary ?? ""}` : null),
               meta("Labels", (f.labels ?? []).join(", ")), meta("Updated", when(f.updated))].filter(Boolean)))
           .child(div().h(1).bg(t.border))
-          .child(f.description ? TextView.markdown(`desc-${key}`, adf(f.description)) : div().text_color(t.dim).child("No description"))
+          .child(f.description ? TextView.markdown(`desc-${key}`, adf(f.description)).selectable() : div().text_color(t.dim).child("No description"))
+          .when(atts.length > 0, (e) => e
+            .child(div().h(1).bg(t.border))
+            .child(div().text_size(11).font_semibold().text_color(t.dim).child(`ATTACHMENTS · ${atts.length}`))
+            .children(atts.map(attView)))
           .when(comments.length > 0, (e) => e
             .child(div().h(1).bg(t.border))
             .child(div().text_size(11).font_semibold().text_color(t.dim).child(`COMMENTS · ${f.comment.total ?? comments.length}`))
             .children(comments.map((c) => v_flex().gap(4).p(10).rounded(8).bg(t.raised)
               .child(h_flex().gap(8).text_size(11).child(div().font_semibold().child(c.author?.displayName ?? "")).child(div().text_color(t.dim).child(when(c.created))))
-              .child(TextView.markdown(`c-${c.id}`, adf(c.body))))))));
+              .child(TextView.markdown(`c-${c.id}`, adf(c.body)).selectable()))))));
   }
 
   // Moves an issue to a column: the transition that leads to one of the column's statuses.
@@ -509,9 +631,9 @@ export default class Jira extends View {
         if (!tr) throw new Error(`no transition from "${issue.fields.status?.name}" to "${to.name}" for ${key}`);
         await jira(base, creds.auth, `/rest/api/3/issue/${key}/transitions`, { transition: { id: tr.id } });
         issue.fields.status = tr.to;
-        // Done-category statuses aren't in "my open issues": it leaves the list.
-        if (tr.to?.statusCategory?.key === "done") st.issues = st.issues.filter((i) => i !== issue);
-        st.groups = this.group(st.issues, st.columns); st.count = st.issues.length; st.error = null;
+        // Done-category statuses aren't in "my open issues": it leaves the list (the board keeps its Done column).
+        if (st.show !== "board" && tr.to?.statusCategory?.key === "done") st.issues = st.issues.filter((i) => i !== issue);
+        st.groups = this.grp(st); st.count = st.issues.length; st.error = null;
       } catch (e) { st.error = `Move ${key}: ${e.message ?? e}`; }
       cx.notify();
       this.refresh(cx, id);
@@ -525,6 +647,22 @@ export default class Jira extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(state).h_full().text_size(12).text_color(t.foreground)));
   }
 
+  // A dropdown: a field showing the value; click lists the options below it (options: [{ id, label }]).
+  select(id, label, value, placeholder, options, onPick, t) {
+    const f = this.jform, open = f.open === id;
+    return v_flex().gap(3)
+      .child(div().text_size(10).text_color(t.dim).child(label))
+      .child(h_flex().id(`sel-${id}`).h(28).px(8).gap(6).items_center().rounded(7).border_1().border_color(open ? t.accent : t.border).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { f.open = open ? null : id; cx.notify(); })
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(value ? t.foreground : t.dim).child(value || placeholder))
+        .child(div().text_size(9).text_color(t.dim).child("▾")))
+      .when(open, (e) => e.child(v_flex().id(`sel-${id}-list`).max_h(150).overflow_y_scroll().p(3).gap(1).rounded(7).border_1().border_color(t.border).bg(t.popover)
+        .when(!options.length, (e) => e.child(div().px(6).py(4).text_size(11).text_color(t.dim).child(placeholder)))
+        .children(options.map((o) => h_flex().id(`sel-${id}-${o.id}`).h(24).flex_none().px(6).items_center().rounded(5).cursor_pointer().text_size(12)
+          .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { f.open = null; onPick(o.id, cx); cx.notify(); })
+          .child(div().flex_1().min_w(0).truncate().child(o.label))))));
+  }
+
   formView(t) {
     const button = (id, label, primary, onClick) => div().id(id).h(28).px(12).flex().flex_1().items_center().justify_center().rounded(7).cursor_pointer().text_size(12)
       .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).hover((s) => s.opacity(0.9)).on_click(onClick).child(label);
@@ -532,16 +670,27 @@ export default class Jira extends View {
       .child(div().text_color(t.foreground).font_semibold().child("Jira account"))
       .child(div().text_size(11).child(UNSUPPORTED))
       .child(button("cancel", "Cancel", false, (_e, cx) => { this.jform = null; cx.notify(); }));
-    const edit = this.jform?.mode === "edit", keepToken = edit ? "API token (empty: keep the saved one)" : "API token";
+    const f = this.jform, edit = f.mode === "edit", keepToken = edit ? "API token (empty: keep the saved one)" : "API token";
     return v_flex().p(8).gap(8).text_color(t.muted)
       .child(div().text_color(t.foreground).font_semibold().child(edit ? "Jira account" : "Add a Jira account"))
       .child(this.field("site", "Jira URL", this.site, t))
-      .child(this.field("project", "Backlog project key (optional)", this.project, t))
       .child(this.field("email", "Atlassian email", this.email, t))
       .child(this.field("token", keepToken, this.token, t))
       .child(h_flex().gap(6)
         .child(button("open-token-page", "Open token page", false, () => exec("open", [TOKEN_PAGE])))
-        .child(button("save", this.saving ? "Checking…" : "Save", true, (_e, cx) => this.save(cx))))
+        .child(button("load-projects", f.loading ? "Loading…" : "Load projects", false, (_e, cx) => this.loadProjects(cx))))
+      .child(this.select("project", "Project", f.projects ? (f.projects.find((p) => p.key === f.project) ? `${f.project} · ${f.projects.find((p) => p.key === f.project).name}` : f.project) : f.project,
+        f.projects ? "None" : "Load projects first", f.projects ? [{ id: "", label: "None" }, ...f.projects.map((p) => ({ id: p.key, label: `${p.key} · ${p.name}` }))] : [],
+        (id, cx) => { f.project = id; f.board = null; f.boards = null; if (id && f.conn) { f.loading = true; this.loadBoards(f).then(() => { f.loading = false; cx.notify(); }); } }, t))
+      .when(Boolean(f.project), (e) => e.child(this.select("board", "Board", f.board ? `${f.board.name} (${f.board.type})` : "",
+        f.boards ? "No board" : f.board ? "" : "Load projects first", (f.boards ?? []).map((b) => ({ id: b.id, label: `${b.name} (${b.type})` })),
+        (id, cx) => { f.board = briefBoard(f.boards.find((b) => b.id === id)); }, t)))
+      .child(v_flex().gap(3).child(div().text_size(10).text_color(t.dim).child("Show"))
+        .child(h_flex().id("show").flex_none().rounded(7).border_1().border_color(t.border).overflow_hidden().text_size(11)
+          .children([["board", "Board"], ["mine", "Only mine"]].map(([id, label]) => div().id(`show-${id}`).h(26).flex_1().flex().items_center().justify_center().cursor_pointer()
+            .bg(f.show === id ? t.selected : t.background).text_color(f.show === id ? t.foreground : t.muted)
+            .on_click((_e, cx) => { f.show = id; cx.notify(); }).child(label)))))
+      .child(button("save", this.saving ? "Checking…" : "Save", true, (_e, cx) => this.save(cx)))
       .child(button("cancel", "Cancel", false, (_e, cx) => { this.jform = null; cx.notify(); }))
       .when(Boolean(this.formError), (e) => e.child(div().text_size(11).text_color(t.ansi1).child(this.formError)))
       .child(div().text_size(10).text_color(t.dim).child("Checked against Jira before saving. The token goes to the macOS Keychain (herdr-jira); a token with scopes needs read:jira-work and read:jira-user."));
@@ -580,10 +729,21 @@ export default class Jira extends View {
     this.startDrag(cx);
   }
 
-  groupHeader(name, count, t) {
-    return h_flex().h(24).flex_none().px(8).pt(6).gap(6).items_center().text_size(10).text_color(count ? t.dim : t.muted).when(!count, (e) => e.opacity(0.6))
+  // A group's header: click to fold/unfold. Empty groups are dimmed; a folded group that holds issues
+  // keeps a bright count pill, so it never looks empty.
+  groupHeader(name, count, t, key) {
+    const off = this.collapsed.has(key);
+    return h_flex().id(`gh-${key}`).h(24).flex_none().px(8).pt(6).gap(6).items_center().text_size(10).rounded(5).cursor_pointer()
+      .text_color(count ? t.dim : t.muted).when(!count, (e) => e.opacity(0.6)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        if (off) this.collapsed.delete(key); else this.collapsed.add(key);
+        store.set("jira:collapsed", [...this.collapsed]); cx.notify();
+      })
+      .child(div().w(9).flex_none().child(off ? "▸" : "▾"))
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(name.toUpperCase()))
-      .child(div().child(String(count)));
+      .child(off && count
+        ? div().px(6).rounded(8).bg(t.selected).text_color(t.foreground).font_semibold().child(String(count))
+        : div().child(String(count)));
   }
 
   // `section` keeps ids unique: an issue of mine can also sit in the backlog.
@@ -632,9 +792,9 @@ export default class Jira extends View {
       : src.kind === "none" || this.choosing ? "choose" : tr && (!src.board || this.picking) ? "pick" : tr ? "trello" : "jira";
     // Every board column shows, empty ones too (somewhere to drop); a search hides the empty ones.
     const groups = J.groups.map((g) => ({ ...g, issues: g.issues.filter(match) })).filter((g) => g.issues.length || !q || this.dragging);
-    const backlog = J.backlog.filter(match), project = jr ? acc?.project : null;
+    const backlog = J.backlog.filter(match), project = jr ? (acc?.project || J.project) : null, onBoard = J.show === "board";
     const empty = J.error || (J.loading && !J.groups.length ? "Loading…"
-      : q && !groups.some((g) => g.issues.length) && !backlog.length ? "No matches" : !J.count && !J.loading ? "No open issues assigned to you" : null);
+      : q && !groups.some((g) => g.issues.length) && !backlog.length ? "No matches" : !J.count && !J.backlog.length && !J.loading ? (onBoard ? `No issues on ${J.board?.name ?? project}` : "No open issues assigned to you") : null);
     const iconButton = (id, icon, tip, onClick, spin = false) => div().id(id).size(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(t.muted).hover((s) => s.bg(t.hover)).tooltip(tip).on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); }).child(svg(icon).size(14).when(spin, (s) => s.spin(900)));
     const pop = this.popup, sec = pop ? null : S.sectionOf("wb-tasks"), ov = pop ? null : S.overlay(sec);
@@ -668,20 +828,28 @@ export default class Jira extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); this.choosing = !this.choosing; this.jform = null; this.trelloForm = false; cx.notify(); })
           .child(svg(tr ? "mods/wb-tasks/trello.svg" : "mods/wb-tasks/jira.svg").size(13).text_color(src.kind === "none" ? t.dim : t.foreground))
           .child(div().min_w(0).truncate().font_semibold().text_color(src.kind === "none" ? t.muted : t.foreground)
-            .child(jr ? acc.email.split("@")[0] : tr ? acc.name : "Connect…"))
+            .child(jr ? acc.site.replace(/^https?:\/\//, "") : tr ? acc.name : "Connect…"))
           .child(div().text_size(9).text_color(t.dim).child("▾")))
         .when(tr && Boolean(src.board), (e) => e.child(h_flex().id("board").flex_1().min_w(0).h(22).px(6).gap(4).items_center().rounded(5).cursor_pointer()
           .text_size(11).text_color(t.muted).hover((s) => s.bg(t.hover)).tooltip("Change the board for this project")
           .on_click((_e, cx) => { cx.stop_propagation(); this.picking = !this.picking; if (this.picking) T.loadBoards(cx); cx.notify(); })
           .child(div().min_w(0).truncate().child(src.board.name)).child(div().text_size(9).child("▾"))))
-        .when(!tr || !src.board, (e) => e.child(div().flex_1()))
+        .when(jr && Boolean(acc?.board), (e) => e.child(h_flex().id("jboard").flex_1().min_w(0).h(22).px(6).gap(4).items_center().rounded(5).cursor_pointer()
+          .text_size(11).text_color(t.muted).hover((s) => s.bg(t.hover)).tooltip("Change the project / board")
+          .on_click((_e, cx) => { cx.stop_propagation(); if (this.jform) { this.jform = null; cx.notify(); } else this.openJiraForm("edit", cx); })
+          .child(div().min_w(0).truncate().child(acc.board.name)).child(div().text_size(9).child("▾"))))
+        .when(!(tr && src.board) && !(jr && acc?.board), (e) => e.child(div().flex_1()))
         .child(div().flex_none().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted)
-          .child(tr ? `${src.board ? T.count(src.board.id) : 0}` : jr ? `${J.count} open` : "–"))
+          .child(tr ? `${src.board ? T.count(src.board.id) : 0}` : jr ? `${J.count} ${onBoard ? "issues" : "open"}` : "–"))
+        .when(jr && Boolean(acc?.project && acc?.board), (e) => e.child(h_flex().id("j-scope").flex_none().rounded(6).border_1().border_color(t.border).overflow_hidden().text_size(10)
+          .children([["board", "Board"], ["mine", "Mine"]].map(([id, label]) => div().id(`j-${id}`).h(20).px(6).flex().items_center().cursor_pointer()
+            .bg((acc.show ?? "board") === id ? t.selected : t.background).text_color((acc.show ?? "board") === id ? t.foreground : t.muted)
+            .on_click((_e, cx) => { cx.stop_propagation(); upsertJira({ ...acc, show: id }); this.refresh(cx); cx.notify(); }).child(label)))))
         .when(tr, (e) => e.child(h_flex().id("tr-scope").flex_none().rounded(6).border_1().border_color(t.border).overflow_hidden().text_size(10)
           .children([["all", "All", false], ["mine", "Mine", true]].map(([id, label, v]) => div().id(`tr-${id}`).h(20).px(6).flex().items_center().cursor_pointer()
             .bg(T.mine === v ? t.selected : t.background).text_color(T.mine === v ? t.foreground : t.muted)
             .on_click((_e, cx) => { cx.stop_propagation(); T.setMine(v, cx); }).child(label)))))
-        .when(jr || tr, (e) => e.child(iconButton("settings", "mods/wb-tasks/settings.svg", tr ? "This Trello account: a new key / token" : "This Jira account: project key, token",
+        .when(jr || tr, (e) => e.child(iconButton("settings", "mods/wb-tasks/settings.svg", tr ? "This Trello account: a new key / token" : "This Jira account: project, board, token",
           (_e, cx) => { if (tr) { T.startAdd(); this.trelloForm = !this.trelloForm; this.jform = null; cx.notify(); } else if (this.jform) { this.jform = null; cx.notify(); } else this.openJiraForm("edit", cx); })))
         .child(iconButton("refresh", "mods/wb-tasks/refresh.svg", "Refresh", (_e, cx) => tr ? (src.board && T.refresh(src.board.id, cx)) : this.refresh(cx),
           tr ? Boolean(src.board && T.loading.has(src.board.id)) : J.loading)))
@@ -703,13 +871,13 @@ export default class Jira extends View {
               .when(this.dragging && this.over === g.id, (e) => e.bg(t.accent + "22"))
               .on_hover((h, cx) => { if (h) { if (this.over !== g.id) { this.over = g.id; if (this.dragging) cx.notify(); } } else if (this.over === g.id) { this.over = null; if (this.dragging) cx.notify(); } })
               .on_mouse_move((e, cx) => { if (this.over !== g.id) { this.over = g.id; if (this.dragging) cx.notify(); } })
-              .child(this.groupHeader(g.name, g.issues.length, t))
-              .children(g.issues.map((issue) => this.issueRow(issue, t, "mine")))))
+              .child(this.groupHeader(g.name, g.issues.length, t, g.id))
+              .when(!this.collapsed.has(g.id), (e) => e.children(g.issues.map((issue) => this.issueRow(issue, t, "mine"))))))
             // The project backlog, set apart from my issues by a rule.
             .when(backlog.length > 0, (e) => e
               .child(div().flex_none().mt(8).mx(8).h(1).bg(t.border))
-              .child(this.groupHeader(`${project} backlog`, backlog.length, t))
-              .children(backlog.map((issue) => this.issueRow(issue, t, "backlog"))))))
+              .child(this.groupHeader(`${project} backlog`, backlog.length, t, "backlog"))
+              .when(!this.collapsed.has("backlog"), (e) => e.children(backlog.map((issue) => this.issueRow(issue, t, "backlog")))))))
         .child(Scrollbar.vertical("jira-list").absolute().inset_0()))
       .when(Boolean(this.menu), (e) => e.child(this.menuView(t)))
       .when(Boolean(ov), (e) => e.child(ov));
