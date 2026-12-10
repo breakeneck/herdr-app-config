@@ -1,0 +1,2 @@
+{ "place": "none", "title": "Find in Files", "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 920, "height": 0.82 },
+  "palette": [{ "title": "Find in Files", "command": "mod.open", "args": { "name": "wb-find" }, "words": "search grep project" }] }

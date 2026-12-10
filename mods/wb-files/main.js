@@ -105,7 +105,12 @@ export default class Files extends View {
   init(_props, cx) {
     if (props()?.menu || props()?.gutterMenu) return;
     if (props()?.create) { this.initCreate(cx); return; }
-    if (props()?.view) { this.viewer = true; this.req = props(); this.root = this.req.root; this.on = this.req.on; this.show(this.req.path, cx); return; }
+    if (props()?.view) {
+      this.viewer = true; this.req = props(); this.root = this.req.root; this.on = this.req.on;
+      this.initFind();
+      const r = shared(REQUEST), req = r && r.ts >= (this.req.ts ?? 0) && r.path === this.req.path ? r : this.req;
+      this.show(this.req.path, cx, req.line ? { line: req.line, col: req.col, len: req.len } : null); return;
+    }
     S.migrateKeys(["sections.collapsed"]);
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
@@ -194,8 +199,8 @@ export default class Files extends View {
     cx.notify();
   }
 
-  show(path, cx) {
-    this.code?.release(); this.code = null; this.file = path; this.fileError = null;
+  show(path, cx, at = null) {
+    this.code?.release(); this.code = null; this.file = path; this.fileError = null; this.matches = null;
     this.annotate = false; this.ann = null; this.annError = null;
     if (!path || !cx) return;
     const context = this.context, root = this.root, on = this.on;
@@ -213,7 +218,10 @@ export default class Files extends View {
           value: big ? text.slice(0, 400000) + "\n… (file truncated)" : text,
           font_family: settings().font_family, font_size: 12,
           syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
-        if (editable) this.code.on("change", (_e, cx) => { const d = this.code.value() !== this.original; if (d !== this.dirty) { this.dirty = d; cx.notify(); } });
+        if (editable) this.code.on("change", (_e, cx) => { this.matches = null; const d = this.code.value() !== this.original; if (d !== this.dirty) { this.dirty = d; cx.notify(); } });
+        // Opened from Find in Files: the match selected (the editor scrolls to its cursor).
+        if (at?.line) this.selectAt(at, cx);
+        else if (this.findOpen && this.findInput.value()) this.find(0, cx);
       } catch { if (this.file === path && (this.viewer || this.current(context))) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
       finally { cx.notify(); }
     });
@@ -529,13 +537,93 @@ export default class Files extends View {
   // Closing the tab keeps the edits (saved, like the IDE); a refused save still shows its toast.
   async close() { if (this.viewer && this.dirty) await this.save(); }
 
+  // ⌘F in the viewer: a find bar over the editor. Matches are UTF-16 offsets into the editor's text (JS string
+  // indices, as the editor's selection); Enter / ⇧Enter step through them, Esc closes and gives the editor the keys.
+  initFind() {
+    this.findOpen = false; this.findCase = false; this.matches = null; this.matchAt = -1;
+    this.findInput = InputState.new({ placeholder: "Find in file" });
+    this.findInput.on("change", (_e, cx) => { this.matches = null; this.find(0, cx); cx.notify(); });
+  }
+  openFind(cx) {
+    if (!this.findInput) return;
+    // The selection (one line) becomes the query, as in an IDE.
+    try {
+      const r = this.code?.selected_range(), sel = r && r.end > r.start ? this.code.value().slice(r.start, r.end) : "";
+      if (sel && !sel.includes("\n")) this.findInput.set_value(sel);
+    } catch {}
+    this.findOpen = true; this.matches = null; this.findInput.focus(); this.find(0, cx); cx.notify();
+  }
+  closeFind(cx) { this.findOpen = false; this.code?.focus(); cx.notify(); }
+  computeMatches() {
+    const q = this.findInput.value(), text = this.code?.value() ?? "";
+    const out = [];
+    if (q) {
+      const hay = this.findCase ? text : text.toLowerCase(), needle = this.findCase ? q : q.toLowerCase();
+      for (let i = hay.indexOf(needle); i !== -1 && out.length < 10000; i = hay.indexOf(needle, i + needle.length)) out.push(i);
+    }
+    this.matches = out;
+  }
+  // dir 0: the first match at or after the cursor; 1 / -1: the next / previous one, wrapping.
+  find(dir, cx) {
+    if (!this.code) return;
+    if (!this.matches) this.computeMatches();
+    const m = this.matches, len = this.findInput.value().length;
+    if (!m.length) { this.matchAt = -1; return; }
+    if (dir === 0) {
+      const from = this.code.selected_range()?.start ?? 0;
+      this.matchAt = Math.max(0, m.findIndex((x) => x >= from));
+      if (m[this.matchAt] < from) this.matchAt = 0;
+    } else this.matchAt = ((this.matchAt < 0 ? 0 : this.matchAt + dir) + m.length) % m.length;
+    this.reveal(m[this.matchAt], m[this.matchAt] + len, cx);
+  }
+  lineOf(offset) { const text = this.code?.value() ?? ""; let n = 1; for (let i = text.indexOf("\n"); i !== -1 && i < offset; i = text.indexOf("\n", i + 1)) n++; return n; }
+  // 1-based line and column (in UTF-16 characters: Find in Files counts them in JS, not git's bytes).
+  selectAt({ line, col = 1, len = 0 }, cx) {
+    const text = this.code?.value() ?? "";
+    let i = 0;
+    for (let l = 1; l < line; l++) { const j = text.indexOf("\n", i); if (j === -1) return; i = j + 1; }
+    const start = i + Math.max(0, col - 1);
+    // The editor scrolls only as far as the cursor needs: a stop 20 lines further down first leaves the
+    // match near the middle instead of on the bottom edge.
+    this.code.focus();
+    this.reveal(start, start + len, cx);
+  }
+  // Selects [start, end) with it near the middle: the editor scrolls only as far as the cursor needs, so a
+  // stop 20 lines further down comes first, and the match a frame later (two changes in one frame scroll once).
+  reveal(start, end, cx) {
+    const code = this.code, text = code.value();
+    let below = start;
+    for (let n = 0; n < 20; n++) { const j = text.indexOf("\n", below + 1); if (j === -1) break; below = j; }
+    if (!cx || below === start) { code.set_selected_range({ start, end }); return; }
+    code.set_selected_range({ start: below, end: below });
+    cx.timer.after(60, (cx) => { if (this.code === code) { code.set_selected_range({ start, end }); cx.notify(); } });
+  }
+  findBar(t) {
+    const n = this.matches?.length ?? 0, q = this.findInput.value();
+    const btn = (id, label, tip, act, on = false) => div().id(id).h(22).min_w(22).px(5).flex_none().flex().items_center().justify_center().rounded(5)
+      .text_size(12).cursor_pointer().text_color(on ? t.accent : t.muted).when(on, (s) => s.bg(t.selected))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click((_e, cx) => { act(cx); cx.notify(); }).child(label);
+    return h_flex().id("find-bar").h(36).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border).bg(t.chrome)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") { cx.stop_propagation(); this.closeFind(cx); }
+        else if (e.key === "enter") { cx.stop_propagation(); this.find(e.modifiers?.shift ? -1 : 1, cx); cx.notify(); }
+      })
+      .child(Input.new(this.findInput).w(280).h(26).px(8).rounded(6).border_1().border_color(q && !n ? t.ansi1 : t.input).bg(t.background))
+      .child(btn("find-case", "Aa", "Match case", (cx) => { this.findCase = !this.findCase; this.matches = null; this.find(0, cx); }, this.findCase))
+      .child(div().flex_none().min_w(120).text_size(12).text_color(q && !n ? t.ansi1 : t.dim).child(!q ? "" : n ? `${this.matchAt + 1} / ${n}${n >= 10000 ? "+" : ""}${this.matchAt >= 0 ? ` · line ${this.lineOf(this.matches[this.matchAt])}` : ""}` : "No results"))
+      .child(btn("find-prev", "↑", "Previous (⇧Enter, ⇧⌘G)", (cx) => this.find(-1, cx)))
+      .child(btn("find-next", "↓", "Next (Enter, ⌘G)", (cx) => this.find(1, cx)))
+      .child(div().flex_1())
+      .child(btn("find-close", "✕", "Close (Esc)", (cx) => this.closeFind(cx)));
+  }
+
   // The viewer tab: the requested file, full size and editable; a newer request for this space replaces
   // it (unsaved edits are saved first, like the IDE switching files).
   viewerView(cx) {
     const r = shared(REQUEST), t = theme();
     if (this.annotate && (shared("wb.blame.close") ?? 0) > this.annSince) { this.annotate = false; this.ann = null; }
     if (r && r.ts > (this.req.ts ?? 0) && (r.space == null || r.space === this.req.space) && !this.switching) {
-      const go = () => { this.req = r; this.root = r.root; this.on = r.on; this.show(r.path, cx); };
+      const go = () => { this.req = r; this.root = r.root; this.on = r.on; this.show(r.path, cx, r.line ? { line: r.line, col: r.col, len: r.len } : null); };
       if (this.dirty) { this.switching = true; cx.spawn(async (cx) => { await this.save(); this.switching = false; go(); cx.notify(); }); }
       else go();
     }
@@ -543,6 +631,11 @@ export default class Files extends View {
     return v_flex().id("viewer").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .on_key_down((e, cx) => {
         if (e.key === "s" && (e.modifiers?.platform || e.modifiers?.control) && !e.modifiers?.shift) { cx.stop_propagation(); saveNow(cx); }
+        else if (e.key === "f" && (e.modifiers?.platform || e.modifiers?.control) && !e.modifiers?.shift && this.code && !this.annotate) { cx.stop_propagation(); this.openFind(cx); }
+        // ⌘G / ⇧⌘G (and F3 / ⇧F3): the next / previous match from the editor, the match highlighted there.
+        else if (this.findOpen && this.findInput.value() && ((e.key === "g" && (e.modifiers?.platform || e.modifiers?.control)) || e.key === "f3")) {
+          cx.stop_propagation(); this.find(e.modifiers?.shift ? -1 : 1, cx); cx.notify();
+        }
       })
       .child(h_flex().h(30).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(svg("mods/wb-files/file.svg").size(13).flex_none().text_color(t.muted))
@@ -559,6 +652,7 @@ export default class Files extends View {
           .border_1().border_color(this.annotate ? t.accent : t.border).text_color(this.annotate ? t.accent : t.muted).when(this.annotate, (s) => s.bg(t.selected))
           .hover((h) => h.bg(t.hover)).tooltip(this.annotate ? "Close annotations, back to the editor" : `Annotate with Git Blame: who changed each line and when${this.dirty ? " (of the saved file)" : ""}`)
           .on_click((_e, cx) => this.toggleAnnotate(cx)).child("Blame"))))
+      .when(this.findOpen && Boolean(this.code) && !this.annotate, (e) => e.child(this.findBar(t)))
       .child(this.annotate ? this.annotatedView(t) : this.code ? Editor.new(this.code).flex_1().min_h(0) : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…"));
   }
 
