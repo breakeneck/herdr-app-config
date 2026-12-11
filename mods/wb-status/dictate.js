@@ -11,6 +11,8 @@
 // last 2 s, so a recording starts preroll_ms before F5 reached the mod (sox needs ~250 ms to open the mic; key
 // delivery and exec add more, especially while a remote machine keeps Herdr busy) and ends tail_ms after the
 // release. The first press after the mic went cold has no pre-roll.
+// If push-to-talk loses the keyboard while the key is held (its release then never arrives), the recording turns
+// into a plain one that F5 finishes; ring.py leaves when rec stops delivering audio, so the next press starts a fresh one.
 // The key: ~/.config/herdr-dictate/openai_key (outside this repo). Optional
 // ~/.config/herdr-dictate/config.json: { "model", "language", "prompt", "chunking", "warm_minutes", "preroll_ms", "tail_ms" }.
 // The last KEEP recordings stay in ~/.config/herdr-dictate/last/ (<time>.wav + <time>.txt, what came
@@ -56,6 +58,8 @@ if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
   rm -f "$D/pid"; R=$(command -v rec || echo /opt/homebrew/bin/rec)
   nohup sh -c '"$1" -q --buffer 3200 -c 1 -r 16000 -b 16 -e signed-integer -t raw - 2>/dev/null | exec python3 -I "$2" "$3" "$4"' _ "$R" "$3" "$D" "$4" >/dev/null 2>&1 </dev/null &
   i=0; while [ ! -s "$D/pid" ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i + 1)); done
+  # Not running after all (no rec, no microphone): writing to the FIFO would wait forever for a reader.
+  p=$(cat "$D/pid" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null || { echo "rec (sox) не запустився" >&2; exit 1; }
 fi
 printf '%s\n' "$2" > "$D/ctl"`;
 // The key stays out of argv: curl reads the header from stdin.
@@ -73,6 +77,12 @@ export default class Dictate extends View {
     // The bars: what the recording added since the last look, a bar per 50 ms.
     cx.timer.every(100, (cx) => {
       if (this.state !== "recording" || !this.wav) return;
+      // Push-to-talk lost the keyboard (a click, a dialog): the key's release won't be seen. It becomes a plain
+      // recording, which F5 finishes (without Enter), instead of one that nothing ends.
+      if (this.grabbed) {
+        this.lost = this.handle.is_focused() ? 0 : (this.lost ?? 0) + 1;
+        if (this.lost >= 3) { this.grabbed = false; this.mode = "toggle"; cx.notify(); }
+      }
       const id = this.run;
       if (this.reading) return;
       this.reading = true;
@@ -95,7 +105,7 @@ export default class Dictate extends View {
         // A held key repeats its command: only the first press acts; the release (on_key_up) decides.
         else if (c === "hold" || c === "press") {
           if (this.state === "idle" || this.state === "error" || this.state === "sending") {
-            this.start(cx, c === "hold");
+            this.start(cx, c === "hold", true);
             // The status bar takes the keyboard to see the release.
             this.mode = c; this.key = c === "hold" ? "f6" : "f5"; this.pressedAt = Date.now(); this.grabbed = true; this.handle.focus();
           } else if (c === "press" && this.state === "recording" && this.mode === "toggle") this.stop(cx);
@@ -117,14 +127,20 @@ export default class Dictate extends View {
 
   ring(command) {
     const warm = Math.max(1, Math.round(Number(this.config().warm_minutes) * 60) || 1);
-    return exec("sh", ["-c", RING_CMD, "_", RING, command, `${appHome()}/mods/wb-status/ring.py`, String(warm)], { timeout: 5000 });
+    return exec("sh", ["-c", RING_CMD, "_", RING, command, `${appHome()}/mods/wb-status/ring.py`, String(warm)], { timeout: 5000 })
+      .then((r) => { if (r.code !== 0) throw new Error((r.stderr || "").trim() || `ring ${r.code}`); return r; });
   }
 
-  start(cx, submit = false) {
-    if (this.state === "sending") this.sendNow();
+  // grab: the caller takes the keyboard for the status bar right after (to see the key's release).
+  start(cx, submit = false, grab = false) {
+    // Still counting down to the last phrase's Enter: it goes out now. run() acts after this script returns, so a
+    // pane.focus here would land after the caller's handle.focus() and take the keyboard away: the release would
+    // never be seen and the recording would never end.
+    const pending = this.state === "sending" ? this.sendTarget : null;
+    if (pending) this.sendNow(!grab);
     const id = ++this.run, stamp = `${Date.now()}`;
-    this.submit = submit; this.noSend = false; this.mode = submit ? "hold" : "toggle"; this.grabbed = false;
-    this.target = focused()?.terminal ?? null;
+    this.submit = submit; this.noSend = false; this.mode = submit ? "hold" : "toggle"; this.grabbed = false; this.lost = 0;
+    this.target = pending ?? focused()?.terminal ?? null;
     this.wav = `/tmp/herdr-dictate-${stamp}.wav`;
     this.state = "recording"; this.message = ""; this.levels = []; this.offset = 44;
     const wav = this.wav;
@@ -232,10 +248,10 @@ export default class Dictate extends View {
     });
   }
 
-  sendNow() {
+  sendNow(refocus = true) {
     const target = this.sendTarget;
     this.state = "idle"; this.grabbed = false;
-    run("pane.focus", { terminal: target });
+    if (refocus) run("pane.focus", { terminal: target });
     run("terminal.send_key", { keys: "enter", terminal: target });
   }
 
@@ -261,7 +277,8 @@ export default class Dictate extends View {
         while (this.queue.length) {
           const item = this.queue.shift();
           if (item.key) { run("terminal.send_key", { keys: item.key, terminal: target }); continue; }
-          if (/^[A-Za-z0-9]$/.test(item.text)) { run("terminal.send_key", { keys: item.text, terminal: target }); continue; }
+          if (/^[a-z0-9]$/.test(item.text)) { run("terminal.send_key", { keys: item.text, terminal: target }); continue; }
+          if (/^[A-Z]$/.test(item.text)) { run("terminal.send_key", { keys: `shift-${item.text.toLowerCase()}`, terminal: target }); continue; }
           if (item.text === " ") { run("terminal.send_key", { keys: "space", terminal: target }); continue; }
           // Anything else (Cyrillic, punctuation): this and the text right after it, pasted as one.
           let text = item.text;

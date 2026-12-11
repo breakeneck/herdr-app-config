@@ -21,6 +21,7 @@ lock = threading.Lock()
 ring = bytearray()
 rec = None            # {"f", "path", "n", "stop_at"}
 last = time.time()
+heard = time.time()   # when rec last delivered audio
 
 
 def header(n):
@@ -47,7 +48,10 @@ def command(line):
     with lock:
         if p[0] == "start" and len(p) == 3:
             if rec:
-                rec["f"].close(); os.unlink(rec["path"]); rec = None
+                rec["f"].close()
+                try: os.unlink(rec["path"])
+                except OSError: pass
+                rec = None
             f = open(p[1], "wb"); f.write(header(0xFFFFFFFF - 36))
             rec = {"f": f, "path": p[1], "n": 0, "stop_at": None}
             pre = min(len(ring), int(int(p[2]) * RATE / 1000)) & ~1
@@ -81,14 +85,18 @@ def control():
         buf += os.read(fd, 4096)
         while b"\n" in buf:
             line, buf = buf.split(b"\n", 1)
-            command(line.decode())
+            try: command(line.decode())
+            except Exception: pass   # a bad command must not end this thread: later ones would go unheard
 
 
 def idle():
     while True:
-        time.sleep(1)
+        time.sleep(0.5)
         with lock:
             if not rec and time.time() - last > WARM: bye()
+            # rec went quiet (the Mac slept, the input device changed): a recording would never grow or finish.
+            # Leave, keeping what there is; the next command starts a fresh rec.
+            if time.time() - heard > 3: bye()
 
 
 open(PID, "w").write(str(os.getpid()))
@@ -98,6 +106,7 @@ odd = b""
 while True:
     data = os.read(0, 3200)
     if not data: bye()
+    heard = time.time()
     data, odd = odd + data, b""
     if len(data) % 2: data, odd = data[:-1], data[-1:]   # whole samples only
     with lock:
