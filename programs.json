@@ -33,6 +33,15 @@
         "--model",
         "fable"
       ]
+    },
+    "sclaude": {
+      "name": "Claude Code · root",
+      "icon": "icons/claude.svg",
+      "tint": false,
+      "tile": "#e5484d",
+      "run": [
+        "sclaude"
+      ]
     }
   }
 }
