@@ -5,7 +5,8 @@
 // too), without Enter. A long F5 press (held over LONG ms) is push-to-talk: it listens while held (the status
 // bar takes the keyboard to see the release), and on release transcribes, pastes and, GRACE ms later, presses
 // Enter, unless a key was pressed meanwhile (the status bar holds the keyboard for that and hands the keys to the
-// terminal): typing means the person finishes and sends it. Shift-F5 (wb-status.cancel) or the pill's ✕ drops the recording.
+// terminal): typing means the person finishes and sends it. F6 / Shift-F5 (wb-status.cancel) during push-to-talk (held F5,
+// then while transcribing) only cancels that Enter: the text is still pasted. Otherwise it, like the pill's ✕, drops the recording.
 // The microphone is ./ring.py, fed by sox `rec`: it stays open for warm_minutes after a recording and keeps the
 // last 2 s, so a recording starts preroll_ms before F5 reached the mod (sox needs ~250 ms to open the mic; key
 // delivery and exec add more, especially while a remote machine keeps Herdr busy) and ends tail_ms after the
@@ -122,7 +123,7 @@ export default class Dictate extends View {
   start(cx, submit = false) {
     if (this.state === "sending") this.sendNow();
     const id = ++this.run, stamp = `${Date.now()}`;
-    this.submit = submit; this.mode = submit ? "hold" : "toggle"; this.grabbed = false;
+    this.submit = submit; this.noSend = false; this.mode = submit ? "hold" : "toggle"; this.grabbed = false;
     this.target = focused()?.terminal ?? null;
     this.wav = `/tmp/herdr-dictate-${stamp}.wav`;
     this.state = "recording"; this.message = ""; this.levels = []; this.offset = 44;
@@ -140,8 +141,13 @@ export default class Dictate extends View {
     cx.spawn(async () => { await this.loadConfig(); });
   }
 
-  cancel(cx) {
+  // F6: in push-to-talk only "no Enter" (still paste); full (the pill's ✕) or otherwise: drop it all.
+  cancel(cx, full = false) {
     if (this.state === "sending") return this.abortSend();
+    if (!full && !this.noSend && ((this.state === "recording" && this.mode !== "toggle") || (this.state === "transcribing" && this.submit))) {
+      this.noSend = true;
+      return;
+    }
     if (this.state === "idle") return;
     this.run++;
     const wav = this.wav;
@@ -185,7 +191,7 @@ export default class Dictate extends View {
         if (!text) throw new Error("Нічого не почуто");
         await this.paste(text, target);
         if (this.run !== id) return;
-        if (submit && target) this.beginSend(cx, target);
+        if (submit && !this.noSend && target) this.beginSend(cx, target);
         else this.state = "idle";
         cx.notify();
       } catch (e) {
@@ -306,16 +312,17 @@ ls -1t "$1"/*.wav | tail -n +$(($5 + 1)) | while read f; do rm -f "$f" "\${f%.wa
       const lv = [...Array(Math.max(0, BARS - this.levels.length)).fill(0), ...this.levels];
       return bar
         .child(h_flex().h(18).gap(2).items_center().children(lv.map((v) => div().w(2).h(Math.max(2, Math.round(v * 16))).rounded(1).bg(t.foreground))))
-        .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child(this.mode === "toggle" ? "F5 — готово" : `Відпусти ${this.mode === "hold" ? "F6" : "F5"} — надіслати`), this.mode === "toggle" ? "Розпізнати й вставити, без Enter (F5)" : "Розпізнати, вставити й натиснути Enter", (cx) => this.stop(cx)))
-        .child(button("dictate-x", "F6 — скасувати ✕", "Скасувати запис", (cx) => this.cancel(cx)));
+        .child(button("dictate-done", h_flex().gap(5).items_center().text_color(t.foreground).child(div().size(7).rounded(4).bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 900 })).child(this.mode === "toggle" ? "F5 — готово" : this.noSend ? "Відпусти F5 — вставити без Enter" : "Відпусти F5 — надіслати · F6 — без Enter"), this.mode === "toggle" ? "Розпізнати й вставити, без Enter (F5)" : this.noSend ? "Розпізнати й вставити, без Enter" : "Розпізнати, вставити й натиснути Enter", (cx) => this.stop(cx)))
+        .child(button("dictate-x", this.mode === "toggle" ? "F6 — скасувати ✕" : "✕", "Скасувати запис", (cx) => this.cancel(cx, true)));
     }
     if (this.state === "sending" || this.state === "forwarding")
       return bar.child(div().size(7).rounded(4).flex_none().bg(t.accent).loop("opacity", { from: 0.35, to: 1, period: 900 }))
         .child(div().text_color(t.foreground).child("Enter за 2 с"))
-        .child(div().text_color(t.dim).child("друкуй — не надсилати · Esc — скасувати"));
+        .child(div().text_color(t.dim).child("друкуй / F6 / Esc — не надсилати"));
     if (this.state === "transcribing")
-      return bar.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).text_color(t.accent).spin(900)).child(div().text_color(t.foreground).child("Розпізнаю…"))
-        .child(button("dictate-x", "F6 — скасувати ✕", "Скасувати, нічого не вставляти", (cx) => this.cancel(cx)));
+      return bar.child(svg("mods/wb-tabs/icons/spinner.svg").size(12).text_color(t.accent).spin(900)).child(div().text_color(t.foreground).child(this.submit && this.noSend ? "Розпізнаю… (без Enter)" : "Розпізнаю…"))
+        .when(this.submit && !this.noSend, (el) => el.child(button("dictate-noenter", "F6 — без Enter", "Вставити, але не надсилати", (cx) => this.cancel(cx))))
+        .child(button("dictate-x", this.submit ? "✕" : "F6 — скасувати ✕", "Скасувати, нічого не вставляти", (cx) => this.cancel(cx, true)));
     if (this.state === "error")
       return bar.child(div().size(7).rounded(4).flex_none().bg(t.blocked)).child(div().min_w(0).truncate().text_color(t.blocked).child(this.message))
         .child(button("dictate-x", "✕", "Закрити", (cx) => { this.state = "idle"; }));
