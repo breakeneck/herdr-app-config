@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, readTextFile, focused, notify } from "herdr";
-import { modelOf, family, modelColors, HIGHLIGHT } from "./model.js";
+import { modelOf, family, modelColors, HIGHLIGHT, ROOT, rootOf } from "./model.js";
 import { agentInfo, usdWhole } from "./agentinfo.js";
 // Soft dependency: is mods/<name>/ installed? Cached per name, re-read at most once a minute (assumed present until the first read answers).
 const _soft = {};
@@ -169,13 +169,15 @@ export default class Tabs extends View {
       // A tab working on Fable or Sonnet: a tag in its color, so it's clear which model the tab talks to.
       const hl = panes().map(p => p.tab === c.id && p.terminal ? family(modelOf(p.terminal, p.app)) : "").find(f => f in HIGHLIGHT);
       const label = hl ? hl[0].toUpperCase() + hl.slice(1) : "";
+      // Claude as root (sclaude) in the tab: a red ROOT tag, instead of the menu's " · root" in the name.
+      const root = panes().some(p => p.tab === c.id && p.terminal && rootOf(p.terminal, p.app));
       const states = new Set(agents().filter(a => a.tab === c.id).map(a => a.status));
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
       // The tag says it, so the menu's " · Fable" / " · Sonnet" suffix isn't repeated in the name.
       const spent = agents().filter(a => a.tab === c.id && this.cost[a.address] != null).reduce((n, a) => n + this.cost[a.address], 0);
       const tag_free = hl ? name.replace(new RegExp(`\\s*·\\s*${hl}$`, "i"), "") || name : name;
       // Short: "Claude Code · Opus" is "Claude · Opus" on a tab.
-      const shown_name = tag_free.replace(/^Claude Code\b/, "Claude");
+      const shown_name = (root ? tag_free.replace(/\s*·\s*root$/i, "") || tag_free : tag_free).replace(/^Claude Code\b/, "Claude");
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         // The active tab is the one that stands out: a white card (the terminals' background) with an
         // accent outline, a soft shadow and bold text; the others stay flat on the bar. Fable only adds its tag.
@@ -194,6 +196,7 @@ export default class Tabs extends View {
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${shown_name} Z` : shown_name))
         .when(spent > 0, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).tooltip("Витрачено в цій сесії Claude Code (за цінами API)").child(usdWhole(spent))))
+        .when(root, el => el.child(div().flex_none().px(5).h(15).flex().items_center().rounded(4).bg(ROOT).text_size(10).font_bold().text_color("#ffffff").child("ROOT")))
         .when(Boolean(hl), el => el.child(div().flex_none().px(5).h(15).flex().items_center().rounded(4).bg(mc[hl]).text_size(10).font_semibold().text_color(HIGHLIGHT[hl]).child(label)))
         // Every state its agents are in, side by side: blocked (red dot), working (spinner), done (blue dot, unread).
         .when(states.has("blocked"), el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked)))

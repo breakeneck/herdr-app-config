@@ -40,3 +40,11 @@ export function modelColors(dark) {
 }
 // The families whose tabs and panes are highlighted in their color, and the text on their filled tag.
 export const HIGHLIGHT = { fable: "#1a1205", sonnet: "#04201b" };
+// Claude under sudo (the server's sclaude): the terminal's foreground process or what it started with says so.
+// Its tabs and panes get a red "root" tag: what it does there, it does as the superuser.
+export const ROOT = "#e5484d";
+export function rootOf(address, app) {
+  if (!modelOf(address, app)) return false;
+  const t = terminals().find((x) => x.address === address);
+  return [...(t?.foreground?.argv ?? []), ...(t?.argv ?? [])].some((a) => /(^|[\s\/;'"])(sclaude|sudo)(\s|$)/.test(String(a)));
+}

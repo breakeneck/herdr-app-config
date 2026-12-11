@@ -7,7 +7,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home, layout, settings } from "herdr";
-import { modelOf, family, modelColors, HIGHLIGHT } from "./model.js";
+import { modelOf, family, modelColors, HIGHLIGHT, ROOT, rootOf } from "./model.js";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -68,10 +68,13 @@ export default class Pane extends View {
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     // Claude's model as a tag after the name; a Fable (amber) or Sonnet (teal) pane's header is tinted, so it's clear what runs here.
     const model = modelOf(p.terminal, p.app), fam = family(model), mc = modelColors(settings().dark);
-    const hl = fam in HIGHLIGHT ? mc[fam] : null;
+    // Claude as root (sclaude): a red "root" tag before the model's, and the header's tint is red whatever the model.
+    const root = rootOf(p.terminal, p.app);
+    const hl = root ? ROOT : fam in HIGHLIGHT ? mc[fam] : null;
+    const rootTag = !root ? null : div().flex_none().px(6).h(17).flex().items_center().rounded(5).text_size(10.5).font_bold().bg(ROOT).text_color("#ffffff").child("ROOT");
     const tag = !fam ? null : div().flex_none().px(6).h(17).flex().items_center().rounded(5).text_size(10.5).font_semibold()
-      .when(Boolean(hl), el => el.bg(hl).text_color(HIGHLIGHT[fam]))
-      .when(!hl, el => el.border(1).border_color(fam === "opus" ? mc.opus : t.border).text_color(fam === "opus" ? mc.opus : t.muted))
+      .when(fam in HIGHLIGHT, el => el.bg(mc[fam]).text_color(HIGHLIGHT[fam]))
+      .when(!(fam in HIGHLIGHT), el => el.border(1).border_color(fam === "opus" ? mc.opus : t.border).text_color(fam === "opus" ? mc.opus : t.muted))
       .child(fam === "other" ? model : fam[0].toUpperCase() + fam.slice(1));
     return h_flex()
       .id(`pane-head-${pane}`)
@@ -88,6 +91,7 @@ export default class Pane extends View {
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
+      .when(root, el => el.child(rootTag))
       .when(Boolean(tag), el => el.child(tag))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
