@@ -428,14 +428,9 @@ export default class Spaces extends View {
         this.pressed = w.id;
         this.over = w.id;
       })
-      .on_mouse_move((_e, cx) => {
-        const source = spaces().find(s => s.id === this.pressed);
-        const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.pressed !== null && this.over !== over) {
-          this.over = over;
-          cx.notify();
-        }
-      })
+      // Either one tells where a drag is: hover changes even when no move reaches the row.
+      .on_mouse_move((_e, cx) => this.dragOver(w, cx))
+      .on_hover((h, cx) => { if (h) this.dragOver(w, cx); })
       .on_mouse_up("left", (_e, cx) => {
         const from = this.pressed;
         const over = this.over;
@@ -458,6 +453,17 @@ export default class Spaces extends View {
           .child(dots(t, (a) => a.space === w.id) ?? div())
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
+  }
+
+  // A drag is over row w: it can land there only within the same machine (space.move stays in its block).
+  dragOver(w, cx) {
+    if (this.pressed === null) return;
+    const source = spaces().find(s => s.id === this.pressed);
+    const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
+    if (this.over !== over) {
+      this.over = over;
+      cx.notify();
+    }
   }
 
   compact({ w, i }, t) {
@@ -489,6 +495,9 @@ export default class Spaces extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); run("space.new"); }).child(svg("mods/wb-spaces/icons/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
+        .on_window_mouse_move((e, cx) => {
+          if (this.pressed !== null && e.pressed_button !== "left") { this.pressed = null; this.over = null; cx.notify(); }
+        })
         .children(this.grouped(t, collapsed)))
       .when(Boolean(ov), el => el.child(ov));
   }

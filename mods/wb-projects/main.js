@@ -40,7 +40,9 @@ export default class RemoteProjects extends View {
     this.machine = this.local ? null : localStorage.getItem("machine");
     this.homes = {}; // machine -> its $HOME (local: key "")
     if (this.local) this.homes[""] = home();
-    this.over = null;
+    this.over = null; // the row under the pointer (its × shows)
+    this.pressed = null; // row key a left press started on: a drag to reorder, or a click
+    this.target = null; // row key it would land on
     this.pickTs = shared("wb.folder.pick")?.ts ?? 0; // an earlier pick isn't this copy's
     this.input = InputState.new({ placeholder: "~/dev/project  ↵ to add" });
     this.input.on("submit", (_e, cx) => this.add(cx));
@@ -132,7 +134,24 @@ export default class RemoteProjects extends View {
   // The open space for a project: its folder, or a terminal in it, is in that folder.
   // A folder belongs to the deepest listed project containing it, so a project at
   // ~ (or any parent) doesn't claim spaces opened in its sub-projects.
-  spaceFor(p, ps) {
+  // Which space each project has open: Map(project -> space). A space named like a project
+  // on its machine is that project's (opened from it, or named so); the rest go by folder
+  // (spaceFor), among spaces no project took by name. Otherwise a parent folder project
+  // (~/dev) claims a space whose folder differs from its own project's entry.
+  assign(ps) {
+    const sp = spaces(), out = new Map(), taken = new Set();
+    for (const p of this.projects) {
+      const s = sp.find((s) => (s.machine ?? null) === (p.machine ?? null) && s.name === p.name);
+      if (s) { out.set(p, s); taken.add(s.id); }
+    }
+    for (const p of this.projects) if (!out.has(p)) {
+      const s = this.spaceFor(p, ps, taken);
+      if (s) out.set(p, s);
+    }
+    return out;
+  }
+
+  spaceFor(p, ps, taken) {
     const machine = p.machine ?? null;
     const dir = this.abs(machine, p.path);
     const inside = (f, d) => f && (f === d || f.startsWith(d + "/"));
@@ -141,7 +160,7 @@ export default class RemoteProjects extends View {
     // Where a space is now is its terminals' live folders; `folder` is only where it was
     // made (a space started in ~ and cd'd into a repo still says ~), so it counts only for
     // a space with no terminal folder known yet.
-    const here = spaces().filter((s) => (s.machine ?? null) === machine);
+    const here = spaces().filter((s) => (s.machine ?? null) === machine && !taken.has(s.id));
     const cwds = (s) => {
       const tabs = new Set(s.tabs.map((t) => t.id));
       return ps.filter((x) => tabs.has(x.tab) && x.cwd).map((x) => x.cwd.replace(/\/+$/, ""));
@@ -150,15 +169,32 @@ export default class RemoteProjects extends View {
       ?? here.find((s) => cwds(s).some(mine));
   }
 
+  // Opening a project folds this list and shows Spaces, where its space is now selected.
   open(p) {
-    const s = this.spaceFor(p, panes());
-    if (s) return run("space.select", { id: s.id });
+    const s = this.assign(panes()).get(p);
     const folder = this.abs(p.machine, p.path);
-    if (folder.startsWith("~")) {
+    if (!s && folder.startsWith("~")) {
       return notify({ title: this.title, body: `${p.machine} isn't reachable yet`, level: "warning" });
     }
     // A new project space starts with Claude Code, not a bare shell (the shell stays when it exits).
-    run("space.new", { name: p.name, folder, machine: p.machine ?? "", argv: ["claude"] });
+    if (s) run("space.select", { id: s.id });
+    else run("space.new", { name: p.name, folder, machine: p.machine ?? "", argv: ["claude"] });
+    S.setCollapsed([
+      { sec: this.section(), px: 31, collapsed: true },
+      { sec: S.sectionOf("wb-spaces"), px: 31, collapsed: false },
+    ]);
+  }
+
+  section() { return S.sectionOf("wb-projects", (n) => Boolean(n.content.props?.local) === this.local); }
+
+  // Dropped project `from` on `to` (both this machine's): it takes to's place, the rest shift.
+  reorder(from, to, cx) {
+    const key = (p) => `${p.machine ?? "local"}:${p.path}`;
+    const a = this.projects.findIndex((p) => key(p) === from), b = this.projects.findIndex((p) => key(p) === to);
+    if (a < 0 || b < 0 || a === b) return;
+    const [p] = this.projects.splice(a, 1);
+    this.projects.splice(b, 0, p);
+    cx.spawn(async (cx) => { await this.save(); cx.notify(); });
   }
 
   add(cx) {
@@ -205,14 +241,35 @@ export default class RemoteProjects extends View {
       }))));
   }
 
-  row(p, t, ps) {
-    const open = Boolean(this.spaceFor(p, ps));
+  row(p, t, open, i, list) {
     const id = `${p.machine ?? "local"}:${p.path}`;
     const over = this.over === id;
-    return h_flex().id(`p-${id}`).items_center().gap(10).px(8).py(6).mx(6).rounded(8).cursor_pointer()
+    const from = this.pressed === null ? -1 : list.findIndex((q) => `${q.machine ?? "local"}:${q.path}` === this.pressed);
+    const dropHere = this.pressed !== null && this.target === id && this.pressed !== id;
+    return h_flex().id(`p-${id}`).relative().items_center().gap(10).px(8).py(6).mx(6).rounded(8).cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .on_hover((h, cx) => { this.over = h ? id : this.over === id ? null : this.over; cx.notify(); })
-      .on_click(() => this.open(p))
+      .when(this.pressed === id && this.target !== id, (el) => el.opacity(0.5))
+      // Where it lands: a line on the side it comes from.
+      .when(dropHere, (el) => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
+        .when(from < i, (l) => l.bottom(0)).when(from > i, (l) => l.top(0))))
+      .on_hover((h, cx) => {
+        this.over = h ? id : this.over === id ? null : this.over;
+        if (h && this.pressed !== null) this.target = id;
+        cx.notify();
+      })
+      .on_mouse_down("left", () => { this.pressed = id; this.target = id; })
+      .on_mouse_move((_e, cx) => {
+        if (this.pressed !== null && this.target !== id) { this.target = id; cx.notify(); }
+      })
+      // A release on its own row is a click; on another, a drop.
+      .on_mouse_up("left", (_e, cx) => {
+        const from = this.pressed;
+        this.pressed = null;
+        this.target = null;
+        if (from === id) this.open(p);
+        else if (from !== null) this.reorder(from, id, cx);
+        cx.notify();
+      })
       .on_mouse_down("right", () => openOverlay({ mod: "wb-menu", kind: "popup", width: 230, height: 160, props: { tab: "project", target: { name: p.name } } }))
       .child(div().relative().flex_none().size(30).rounded(7).bg(colorOf(p.name))
         .flex().items_center().justify_center().text_size(12).font_bold().text_color("#ffffff")
@@ -225,6 +282,8 @@ export default class RemoteProjects extends View {
       .child(div().id(`x-${id}`).flex_none().size(20).rounded(5).flex().items_center().justify_center()
         .text_color(t.dim).opacity(over ? 1 : 0)
         .hover((s) => s.bg(t.raised).text_color(t.foreground))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); this.remove(p, cx); })
         .child(svg(ICON("x")).size(12)));
   }
@@ -237,16 +296,22 @@ export default class RemoteProjects extends View {
     const mine = pick && (pick.for ?? null) === (this.local ? "local" : null) && (pick.machine ?? null) === this.machine;
     if (pick && pick.ts !== this.pickTs) { this.pickTs = pick.ts; if (mine) this.addPath(pick.path, cx); }
     const list = this.projects.filter((p) => (p.machine ?? null) === this.machine);
-    const sec = S.sectionOf("wb-projects", (n) => Boolean(n.content.props?.local) === this.local), ov = S.overlay(sec);
+    const sec = this.section(), ov = S.overlay(sec);
+    const opened = this.assign(ps);
     const can = this.local || Boolean(this.machine);
     return v_flex().id("root").size_full().relative().bg(t.chrome).text_color(t.foreground)
       .child(this.header(t, sec))
       .child(v_flex().id("list").flex_1().min_h(0).overflow_y_scrollbar().gap(2).pb(4)
+        // A drag let go outside the rows (or outside the window) ends without a move.
+        .on_mouse_up("left", (_e, cx) => { if (this.pressed !== null) { this.pressed = null; this.target = null; cx.notify(); } })
+        .on_window_mouse_move((e, cx) => {
+          if (this.pressed !== null && e.pressed_button !== "left") { this.pressed = null; this.target = null; cx.notify(); }
+        })
         .when(!can, (el) => el.child(div().px(12).py(8).text_size(12).text_color(t.dim)
           .child("No ssh machines. Add one in Settings → Machines.")))
         .when(can && list.length === 0, (el) => el.child(div().px(12).py(8).text_size(12).text_color(t.dim)
           .child("No projects yet: add a folder below.")))
-        .children(list.map((p) => this.row(p, t, ps))))
+        .children(list.map((p, i) => this.row(p, t, opened.has(p), i, list))))
       .when(can, (el) => el.child(h_flex().px(10).py(8).gap(6).items_center()
         .when(installed("wb-folder-picker"), (b) => b.child(div().id("rp-browse").size(28).flex_none().flex().items_center().justify_center().rounded(7).border_1().border_color(t.input).bg(t.background).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Browse folders on this machine…").on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click(() => openOverlay({ mod: "wb-folder-picker", kind: "dialog", width: 520, height: 480, props: { machine: this.machine, for: this.local ? "local" : null, start: this.homes[this.machine ?? ""] ?? "~" } }))

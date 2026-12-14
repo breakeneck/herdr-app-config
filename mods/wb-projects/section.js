@@ -45,19 +45,30 @@ export const canCollapse = (sec) => sec?.parent?.type === "column";
 
 // Collapse to just the title (px high), or back to the size it had.
 export function toggle(sec, px) {
-  if (!canCollapse(sec)) return;
-  const root = tree(), r = find(root, (n) => n.id === sec.id);
-  if (!r) return;
-  const map = { ...collapsedMap() };
-  if (map[sec.id]) {
-    r.node.size = map[sec.id].size ?? { weight: 1 };
-    if (map[sec.id].min === undefined || map[sec.id].min === null) delete r.node.min; else r.node.min = map[sec.id].min;
-    delete map[sec.id];
-  } else {
-    map[sec.id] = { size: r.node.size ?? null, min: r.node.min ?? null };
-    r.node.size = { px };
-    r.node.min = px;
+  setCollapsed([{ sec, px, collapsed: !isCollapsed(sec) }]);
+}
+
+// Several sections at once, in one layout.set (two toggles in a row would each start
+// from the layout as it was): [{ sec, px, collapsed }]; ones already so are left alone.
+export function setCollapsed(list) {
+  const root = tree(), map = { ...collapsedMap() };
+  let changed = false;
+  for (const { sec, px, collapsed } of list) {
+    if (!canCollapse(sec) || Boolean(map[sec.id]) === collapsed) continue;
+    const r = find(root, (n) => n.id === sec.id);
+    if (!r) continue;
+    if (map[sec.id]) {
+      r.node.size = map[sec.id].size ?? { weight: 1 };
+      if (map[sec.id].min === undefined || map[sec.id].min === null) delete r.node.min; else r.node.min = map[sec.id].min;
+      delete map[sec.id];
+    } else {
+      map[sec.id] = { size: r.node.size ?? null, min: r.node.min ?? null };
+      r.node.size = { px };
+      r.node.min = px;
+    }
+    changed = true;
   }
+  if (!changed) return;
   setShared("wb.sections.collapsed", map);
   run("layout.set", { layout: root });
 }
