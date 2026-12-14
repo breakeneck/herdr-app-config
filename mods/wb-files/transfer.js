@@ -1,8 +1,9 @@
 // Moving files between this computer and a space's machine, both ways, and the system clipboard's files.
-// Everything goes as a tar stream: here `tar`, there `hc exec --on <machine> [-i]` (binary-safe stdin/stdout),
+// Everything goes as a tar stream: here `tar`, there straight over ssh to the machine's target (no size limit),
+// or `hc exec --on <machine> [-i]` when ssh can't log in by itself (herdr-core caps that at 8 MB each way),
 // so folders, modes and names travel whole. The receiving end unpacks into a hidden temp folder inside the
 // destination, then moves each item in under a free name ("a copy.txt", "a copy 2.txt"), like Finder.
-import { exec, home, window } from "herdr";
+import { exec, hc, home, window } from "herdr";
 
 const q = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 const TIMEOUT = 600;
@@ -23,15 +24,37 @@ const RECV = [
 
 // macOS tar would add AppleDouble (._x) files and xattrs that Linux tar warns about.
 const localTar = () => window()?.platform === "macos" ? "COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata" : "tar";
-const remote = (on, stdin) => `hc exec --on ${q(on)}${stdin ? " -i" : ""} --timeout ${TIMEOUT} --`;
 const tarArgs = (parent, names) => `-C ${q(parent)} -cf - ${names.map((n) => q("./" + n)).join(" ")}`;
 
-function pipeline(on, parent, names, to, dir) {
+// How to reach a machine: its ssh target when ssh logs in without asking (checked once per machine),
+// else herdr-core's exec. ssh hands the command to the login shell, so it goes as one `sh -c` word.
+const SSH = "ssh -o BatchMode=yes -o ClearAllForwardings=yes -o ConnectTimeout=10 -T";
+const routes = new Map();
+async function route(on) {
+  if (!routes.has(on)) routes.set(on, (async () => {
+    try {
+      const r = await hc(["machine", "ls", "--json"]);
+      const m = (JSON.parse(r.stdout).machines ?? []).find((x) => x.name === on);
+      if (!m?.target) return null;
+      const ok = await exec("sh", ["-c", `${SSH} ${q(m.target)} true`], { timeout: 15000 }).catch(() => null);
+      return ok?.code === 0 ? m.target : null;
+    } catch { return null; }
+  })());
+  const target = await routes.get(on);
+  if (!target) routes.delete(on); // ask again next time
+  return target;
+}
+const remote = (on, target, cmd, stdin) => target
+  ? `${SSH} ${q(target)} ${q(`sh -c ${q(cmd)}`)}`
+  : `hc exec --on ${q(on)}${stdin ? " -i" : ""} --timeout ${TIMEOUT} -- sh -c ${q(cmd)}`;
+
+async function pipeline(on, parent, names, to, dir) {
   const recv = `sh -c ${q(RECV)} recv ${q(dir)}`;
+  const tar = `tar ${tarArgs(parent, names)}`;
   // Same machine, not here: one remote shell, nothing crosses the network twice.
-  if (on && on === to) return `${remote(on)} sh -c ${q(`tar ${tarArgs(parent, names)} | ${recv}`)}`;
-  const src = on ? `${remote(on)} tar ${tarArgs(parent, names)}` : `${localTar()} ${tarArgs(parent, names)}`;
-  const dst = to ? `${remote(to, true)} ${recv}` : recv;
+  if (on && on === to) return remote(on, await route(on), `${tar} | ${recv}`);
+  const src = on ? remote(on, await route(on), tar) : `${localTar()} ${tarArgs(parent, names)}`;
+  const dst = to ? remote(to, await route(to), recv, true) : recv;
   return `${src} | ${dst}`;
 }
 
@@ -46,7 +69,7 @@ export async function transfer(from, paths, to, dir) {
   for (const p of paths) { const [parent, name] = split(p); if (!groups.has(parent)) groups.set(parent, []); groups.get(parent).push(name); }
   const landed = [];
   for (const [parent, names] of groups) {
-    const r = await exec("sh", ["-c", "set -o pipefail 2>/dev/null; " + pipeline(from, parent, names, to, dir)], { timeout: TIMEOUT * 1000 });
+    const r = await exec("sh", ["-c", "set -o pipefail 2>/dev/null; " + await pipeline(from, parent, names, to, dir)], { timeout: TIMEOUT * 1000 });
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || "copy failed").trim().split("\n").slice(-3).join("\n"));
     landed.push(...r.stdout.split("\n").filter(Boolean));
   }
