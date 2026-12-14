@@ -6,7 +6,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, settings } from "herdr";
+import { panes, props, run, theme, home, layout, settings, exec, notify } from "herdr";
+import { transfer } from "./transfer.js";
 import { modelOf, family, modelColors, HIGHLIGHT, ROOT, rootOf } from "./model.js";
 
 // Match the first visible tab frame, including the active child of a stack.
@@ -37,7 +38,34 @@ function folder(cwd) {
 }
 
 export default class Pane extends View {
-  init() { this.hovered = false; }
+  init() { this.hovered = false; this.uploading = null; }
+
+  // Files dropped on the header: Herdr's own drop on a terminal of another machine stops at 8 MB a file
+  // (herdr-core), so here they go over ssh (wb-files' transfer, no limit) into ~/.cache/herdr-drops there,
+  // and their paths are pasted into the terminal (no Enter). Local terminals get the paths as they are.
+  drop(paths, cx) {
+    const p = this.me();
+    if (!p?.terminal || !paths?.length || this.uploading) return;
+    const slash = p.terminal.lastIndexOf("/"), on = slash > 0 ? p.terminal.slice(0, slash) : null;
+    const quote = (x) => /^[\w@%+=:,./-]+$/.test(x) ? x : "'" + x.replace(/'/g, "'\\''") + "'";
+    this.uploading = paths.length === 1 ? paths[0].split("/").pop() : `${paths.length} files`;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        let landed = paths;
+        if (on) {
+          const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on });
+          const dir = `${r.stdout.trim()}/.cache/herdr-drops/${new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`;
+          landed = (await transfer(null, paths, on, dir)).map((n) => `${dir}/${n}`);
+        }
+        await exec("sh", ["-c", 'printf "%s " "$@" | pbcopy', "copy", ...landed.map(quote)]);
+        run("pane.focus", { pane: p.pane });
+        run("terminal.paste", {});
+      } catch (e) {
+        notify({ title: "Upload failed", body: String(e.message ?? e), level: "error" });
+      } finally { this.uploading = null; cx.notify(); }
+    });
+  }
 
   me() {
     return panes().find((p) => p.pane === props()?.pane);
@@ -89,11 +117,14 @@ export default class Pane extends View {
       .text_size(12)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
+      .on_drop((e, cx) => { cx.stop_propagation(); this.drop(e.paths, cx); })
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
       .when(root, el => el.child(rootTag))
       .when(Boolean(tag), el => el.child(tag))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
+      .when(Boolean(this.uploading), el => el.child(h_flex().flex_none().gap(5).items_center().text_color(t.accent)
+        .child(svg("mods/workspace-chrome/spinner.svg").size(12).spin(900)).child(div().max_w(200).truncate().child(`Uploading ${this.uploading}…`))))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
