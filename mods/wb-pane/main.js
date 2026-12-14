@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, settings, exec, notify, shared } from "herdr";
+import { panes, props, run, theme, home, layout, settings, exec, notify, shared, focused } from "herdr";
 import { transfer } from "./transfer.js";
 import { modelOf, family, modelColors, HIGHLIGHT, ROOT, rootOf } from "./model.js";
 
@@ -37,34 +37,45 @@ function folder(cwd) {
   return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
 }
 
+// The last upload request (shared "wb.pane.upload") a header took. Module scope: every header copy shares it, so
+// exactly one of them, whichever renders first, sends the file.
+let taken = 0;
+
 export default class Pane extends View {
-  init() { this.hovered = false; this.uploading = null; this.sent = shared("wb.pane.upload")?.ts ?? 0; } // an earlier request isn't this copy's
+  init() { this.hovered = false; this.uploading = null; }
 
   // Files dropped on the header: Herdr's own drop on a terminal of another machine stops at 8 MB a file
   // (herdr-core), so here they go over ssh (wb-files' transfer, no limit) into ~/.cache/herdr-drops there,
   // and their paths are pasted into the terminal (no Enter). Local terminals get the paths as they are.
-  drop(paths, cx) {
-    const p = this.me();
+  // `to`: another terminal's address (a request from wb-toast); then the path is pasted only if that terminal
+  // still has the keyboard when the file is there, else it waits in the clipboard and a toast says so.
+  drop(paths, cx, to = null) {
+    const p = to ? { terminal: to } : this.me();
     if (!p?.terminal || !paths?.length) return;
-    if (this.uploading) { (this.queue ??= []).push(paths); return; } // one at a time, in order
+    if (this.uploading) { (this.queue ??= []).push([paths, to]); return; } // one at a time, in order
     const slash = p.terminal.lastIndexOf("/"), on = slash > 0 ? p.terminal.slice(0, slash) : null;
     const quote = (x) => /^[\w@%+=:,./-]+$/.test(x) ? x : "'" + x.replace(/'/g, "'\\''") + "'";
     this.uploading = paths.length === 1 ? paths[0].split("/").pop() : `${paths.length} files`;
-    cx.notify();
     cx.spawn(async (cx) => {
+      // A request from wb-toast starts this inside render, where notify throws (also at a task's start): the
+      // "Uploading" mark then shows after the first await.
+      const show = () => { try { cx.notify(); } catch {} };
+      show();
       try {
         let landed = paths;
         if (on) {
           const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on });
+          show();
           const dir = `${r.stdout.trim()}/.cache/herdr-drops/${new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`;
           landed = (await transfer(null, paths, on, dir)).map((n) => `${dir}/${n}`);
         }
         await exec("sh", ["-c", 'printf "%s " "$@" | pbcopy', "copy", ...landed.map(quote)]);
-        run("pane.focus", { pane: p.pane });
-        run("terminal.paste", {});
+        if (!to) run("pane.focus", { pane: p.pane });
+        if (!to || focused()?.terminal === to) run("terminal.paste", {});
+        else notify({ title: `Sent ${this.uploading}`, body: `Its path is in the clipboard: paste it in ${to}`, level: "success", action: { name: "pane.focus", args: { terminal: to } } });
       } catch (e) {
         notify({ title: "Upload failed", body: String(e.message ?? e), level: "error" });
-      } finally { this.uploading = null; cx.notify(); const next = this.queue?.shift(); if (next) this.drop(next, cx); }
+      } finally { this.uploading = null; cx.notify(); const next = this.queue?.shift(); if (next) this.drop(next[0], cx, next[1]); }
     });
   }
 
@@ -91,9 +102,11 @@ export default class Pane extends View {
     const p = this.me();
     if (!p) return div();
     // A file dropped on the terminal itself that Herdr refused (over 8 MB, another machine): wb-toast found it
-    // and asks this terminal's header to send it the way a drop on the header goes.
+    // and asks a header to send it the way a drop on the header goes.
+    // Headers of tabs not on screen don't render, and the person may have moved on since the drop, so whichever
+    // header is on screen takes the request (once: `taken`; not a stale one found after a reload).
     const up = shared("wb.pane.upload");
-    if (up && up.ts !== this.sent) { this.sent = up.ts; if (up.terminal === p.terminal) this.drop(up.paths, cx); }
+    if (up && up.ts !== taken && Date.now() - up.ts < 15000) { taken = up.ts; this.drop(up.paths, cx, up.terminal); }
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
