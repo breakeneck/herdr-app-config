@@ -4,7 +4,7 @@
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme, agents, notify, checking } from "herdr";
+import { props, closeOverlay, run, theme, agents, notify, checking, exec, home, focused, setShared } from "herdr";
 import { agentInfo, usd } from "./agentinfo.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
@@ -31,12 +31,35 @@ export default class Toast extends View {
     const a = agentOf(p);
     if (a && !checking()) cx.spawn(async (cx) => { this.info = (await agentInfo([a]))[a.address]; cx.notify(); });
     this.sticky = agentOf(p)?.status === "blocked";
+    if (!checking()) this.rescue(p, cx);
     if (this.sticky && !(p.timeout >= DAY) && !checking()) {
       // Repost it with a long timeout, then step aside.
       this.handedOff = true;
       notify({ title: p.title ?? "", body: p.body, level: p.level, icon: p.icon, action: p.action, timeout: DAY });
       closeOverlay(p.overlay);
     }
+  }
+
+  // Herdr's own drop on a terminal of another machine stops at 8 MB a file ("Couldn't send <name>", "at most 8 MB
+  // per put"). The toast names the file but not its folder or the terminal: the file is looked up where dropped
+  // files come from (newest of that name), the terminal is the focused one, and its header (wb-pane) sends it
+  // over ssh, with no limit, and pastes the path. Not found, or the focused terminal is local: the error stays.
+  rescue(p, cx) {
+    const m = /^Couldn't send (.+?)(…|\.\.\.)?$/.exec(p.title ?? "");
+    if (!m || !/at most \d+ ?MB per put/i.test(p.body ?? "")) return;
+    const terminal = focused()?.terminal;
+    if (!terminal || !terminal.includes("/")) return;
+    cx.spawn(async (cx) => {
+      const find = `n=$1; shift; t=\${TMPDIR:-/tmp}; find "$@" "$t/herdr-drops" "$t/TemporaryItems" -maxdepth 3 -type f -name "$n" -exec stat -f '%m %N' {} + 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-`;
+      const dirs = ["Desktop", "Downloads", "Movies", "Pictures", "Documents"].map((d) => `${home()}/${d}`);
+      const glob = m[1].replace(/[\\*?\[]/g, "\\$&") + (m[2] ? "*" : "");
+      const r = await exec("sh", ["-c", find, "find", glob, ...dirs], { timeout: 20000 }).catch(() => null);
+      const path = r?.stdout.trim();
+      if (!path) return;
+      setShared("wb.pane.upload", { ts: Date.now(), terminal, paths: [path] });
+      this.rescued = path.split("/").pop();
+      cx.notify();
+    });
   }
 
   // Closed by its timeout while the agent still waits: show it again.
@@ -49,7 +72,7 @@ export default class Toast extends View {
 
   render(cx) {
     const t = theme();
-    const p = props() ?? {};
+    const p = { ...(props() ?? {}) };
     // Answered elsewhere (the tab, the bell): this one has nothing left to say.
     if (this.sticky && !this.handedOff && !this.gone && agentOf(p)?.status !== "blocked") {
       this.gone = true;
@@ -61,6 +84,7 @@ export default class Toast extends View {
     if (about && this.info?.total) about.head += ` · ${usd(this.info.req)} / ${usd(this.info.total)}`;
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
+    if (this.rescued) { p.title = `Sending ${this.rescued} over ssh`; p.body = "over Herdr's 8 MB drop limit: its path is pasted when it's there"; p.level = "info"; }
     const text = (value) => p.fitHeight
       ? div().child(value)
       : div().truncate().child(typeof value === "string" ? value.split("\n", 1)[0] : value);

@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, settings, exec, notify } from "herdr";
+import { panes, props, run, theme, home, layout, settings, exec, notify, shared } from "herdr";
 import { transfer } from "./transfer.js";
 import { modelOf, family, modelColors, HIGHLIGHT, ROOT, rootOf } from "./model.js";
 
@@ -38,14 +38,15 @@ function folder(cwd) {
 }
 
 export default class Pane extends View {
-  init() { this.hovered = false; this.uploading = null; }
+  init() { this.hovered = false; this.uploading = null; this.sent = shared("wb.pane.upload")?.ts ?? 0; } // an earlier request isn't this copy's
 
   // Files dropped on the header: Herdr's own drop on a terminal of another machine stops at 8 MB a file
   // (herdr-core), so here they go over ssh (wb-files' transfer, no limit) into ~/.cache/herdr-drops there,
   // and their paths are pasted into the terminal (no Enter). Local terminals get the paths as they are.
   drop(paths, cx) {
     const p = this.me();
-    if (!p?.terminal || !paths?.length || this.uploading) return;
+    if (!p?.terminal || !paths?.length) return;
+    if (this.uploading) { (this.queue ??= []).push(paths); return; } // one at a time, in order
     const slash = p.terminal.lastIndexOf("/"), on = slash > 0 ? p.terminal.slice(0, slash) : null;
     const quote = (x) => /^[\w@%+=:,./-]+$/.test(x) ? x : "'" + x.replace(/'/g, "'\\''") + "'";
     this.uploading = paths.length === 1 ? paths[0].split("/").pop() : `${paths.length} files`;
@@ -63,7 +64,7 @@ export default class Pane extends View {
         run("terminal.paste", {});
       } catch (e) {
         notify({ title: "Upload failed", body: String(e.message ?? e), level: "error" });
-      } finally { this.uploading = null; cx.notify(); }
+      } finally { this.uploading = null; cx.notify(); const next = this.queue?.shift(); if (next) this.drop(next, cx); }
     });
   }
 
@@ -89,6 +90,10 @@ export default class Pane extends View {
     const t = theme();
     const p = this.me();
     if (!p) return div();
+    // A file dropped on the terminal itself that Herdr refused (over 8 MB, another machine): wb-toast found it
+    // and asks this terminal's header to send it the way a drop on the header goes.
+    const up = shared("wb.pane.upload");
+    if (up && up.ts !== this.sent) { this.sent = up.ts; if (up.terminal === p.terminal) this.drop(up.paths, cx); }
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
