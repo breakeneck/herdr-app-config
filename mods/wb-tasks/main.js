@@ -172,7 +172,8 @@ function adf(node, depth = 0) {
     case "status": return `\`${node.attrs?.text ?? ""}\``;
     case "inlineCard": case "blockCard": case "embedCard": return node.attrs?.url ? `<${node.attrs.url}>` : "";
     case "mediaSingle": case "mediaGroup": return kids(node, "\n");
-    case "media": case "mediaInline": return `*[${node.attrs?.alt || "attachment"} — see Attachments]*`;
+    // Inside a block (a list item, a table cell, a line of text): named here, shown right under the block by adfBlocks.
+    case "media": case "mediaInline": return `*📎 ${mediaName(node.attrs) ?? "attachment"}*`;
     case "table": {
       const rows = (node.content ?? []).map((r) => (r.content ?? []).map((c) => kids(c, " ").replace(/\|/g, "\\|").replace(/\n/g, " ")));
       if (!rows.length) return "";
@@ -181,6 +182,41 @@ function adf(node, depth = 0) {
     }
     default: return kids(node);
   }
+}
+// What a media node's file is called: set by the issue view (it knows the attachments), null when unknown.
+let mediaName = (attrs) => attrs?.alt || null;
+const mediaIn = (node, out = []) => {
+  if (node.type === "media" || node.type === "mediaInline") out.push(node.attrs ?? {});
+  else for (const c of node.content ?? []) mediaIn(c, out);
+  return out;
+};
+// A description or comment as what the panel draws, in order: { md } (markdown) and { media } (a media node's
+// attrs: an image or a file, drawn as its attachment). Media standing alone becomes its own block; media inside
+// a block (a list, a table) follows that block.
+function adfBlocks(doc) {
+  const out = [];
+  let md = [];
+  const flush = () => { const text = md.join("\n\n").trim(); if (text) out.push({ md: text }); md = []; };
+  for (const node of doc?.content ?? []) {
+    const media = mediaIn(node);
+    if (node.type === "mediaSingle" || node.type === "mediaGroup") { flush(); for (const m of media) out.push({ media: m }); continue; }
+    const text = adf(node);
+    if (text) md.push(text);
+    if (media.length) { flush(); for (const m of media) out.push({ media: m }); }
+  }
+  flush();
+  return out;
+}
+// Media ids → attachment ids. The document names a file by its media-services id, the attachments list by a
+// number; Jira's own HTML rendering of the same text carries both on one tag.
+function mediaMap(html) {
+  const map = {};
+  for (const tag of String(html ?? "").match(/<[^>]*data-media-services-id="[^"]+"[^>]*>/g) ?? []) {
+    const id = /data-media-services-id="([^"]+)"/.exec(tag)[1];
+    const att = /attachment\/(?:thumbnail|content)\/(\d+)/.exec(tag)?.[1], name = /data-attachment-name="([^"]*)"/.exec(tag)?.[1];
+    map[id] = { att, name: name?.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">") };
+  }
+  return map;
 }
 // The Tasks panel follows the focused project: its source is Jira (the default) or a Trello board,
 // chosen per repo and kept in shared "wb.tasks.sources" = { repoKey: { kind: "jira" | "trello", board?: { id, name } } }.
@@ -547,7 +583,9 @@ export default class Jira extends View {
         const pk = this.detailKey.split("-")[0], known = store.get(`jira:cache:${acc.id}`, null)?.estimate ?? {};
         const est = pk in known ? known[pk] : (await boardConfig(base, creds.auth, pk, pk === acc.project ? acc.board?.id : undefined).catch(() => null))?.estimate ?? null;
         const f = "summary,status,issuetype,priority,assignee,reporter,labels,description,comment,attachment,created,updated,parent,project" + (est ? `,${est}` : "");
-        this.detail = await jira(base, creds.auth, `/rest/api/3/issue/${encodeURIComponent(this.detailKey)}?fields=${f}`);
+        this.detail = await jira(base, creds.auth, `/rest/api/3/issue/${encodeURIComponent(this.detailKey)}?fields=${f}&expand=renderedFields`);
+        const rf = this.detail.renderedFields ?? {};
+        this.media = mediaMap([rf.description, ...(rf.comment?.comments ?? []).map((c) => c.body)].join("\n"));
         this.detail.estimate = estimateText(this.detail.fields, est);
         this.attFiles = {};
         cx.notify();
@@ -573,16 +611,33 @@ export default class Jira extends View {
       .child(div().w(72).flex_none().text_color(t.dim).child(label)).child(div().flex_1().min_w(0).truncate().child(value));
     const comments = (f.comment?.comments ?? []).slice(-30), atts = f.attachment ?? [], files = this.attFiles ?? {};
     const kb = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
-    const attView = (a) => {
-      const img = /^image\//.test(a.mimeType ?? ""), file = files[a.id];
+    // A media node's attachment: by Jira's own mapping, else by the file name the node carries.
+    const attOf = (m) => {
+      const hit = (this.media ?? {})[m.id];
+      return atts.find((a) => a.id === hit?.att) ?? atts.find((a) => a.filename === (hit?.name ?? m.alt)) ?? null;
+    };
+    mediaName = (m) => attOf(m)?.filename ?? m.alt ?? null;
+    const inline = new Set();
+    // A description or a comment, whole: its text as markdown, its images and files where they stand in it.
+    const body = (id, doc) => v_flex().gap(8).children(adfBlocks(doc).map((b, i) => {
+      if (b.md) return TextView.markdown(`${id}-${i}`, b.md).selectable();
+      const a = attOf(b.media);
+      if (a) { inline.add(a.id); return attView(a, `${id}-${i}`); }
+      return div().text_size(12).text_color(t.dim).child(`📎 ${b.media.alt || "attachment"} (open in Jira to see it)`);
+    }));
+    const attView = (a, at = "list", compact = false) => {
+      const img = !compact && /^image\//.test(a.mimeType ?? ""), file = files[a.id];
       const openIt = () => exec("open", [file ? `${appHome()}/${file.file}` : a.content]);
       const k = file ? Math.min(1, 560 / file.w, 420 / file.h) : 1;
-      return v_flex().id(`att-${a.id}`).gap(4).cursor_pointer().on_click(openIt)
+      return v_flex().id(`att-${at}-${a.id}`).gap(4).cursor_pointer().on_click(openIt)
         .when(img && Boolean(file), (e) => e.child(image(file.file).w(Math.round(file.w * k)).h(Math.round(file.h * k)).flex_none().rounded(6).border_1().border_color(t.border)))
         .when(img && !(a.id in files), (e) => e.child(div().h(60).w(120).rounded(6).bg(t.raised).flex().items_center().justify_center().text_size(11).text_color(t.dim).child("Loading…")))
         .child(h_flex().gap(6).text_size(12).hover((s) => s.text_color(t.accent))
           .child(div().truncate().child(`📎 ${a.filename}`)).child(div().text_color(t.dim).child(kb(a.size ?? 0))));
     };
+    // Built before the attachments list, which asks what they showed.
+    const descView = f.description ? body(`desc-${key}`, f.description) : null;
+    const commentViews = Object.fromEntries(comments.map((c) => [c.id, body(`c-${c.id}`, c.body)]));
     return v_flex().id("jira-issue").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .child(h_flex().h(44).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().text_size(12).text_color(t.dim).child(key))
@@ -603,17 +658,18 @@ export default class Jira extends View {
               meta("Estimate", d.estimate), meta("Priority", f.priority?.name), meta("Parent", f.parent ? `${f.parent.key} ${f.parent.fields?.summary ?? ""}` : null),
               meta("Labels", (f.labels ?? []).join(", ")), meta("Updated", when(f.updated))].filter(Boolean)))
           .child(div().h(1).bg(t.border))
-          .child(f.description ? TextView.markdown(`desc-${key}`, adf(f.description)).selectable() : div().text_color(t.dim).child("No description"))
+          .child(descView ?? div().text_color(t.dim).child("No description"))
+          // Every attachment; the ones already shown where the text has them are a name here, not a second picture.
           .when(atts.length > 0, (e) => e
             .child(div().h(1).bg(t.border))
             .child(div().text_size(11).font_semibold().text_color(t.dim).child(`ATTACHMENTS · ${atts.length}`))
-            .children(atts.map(attView)))
+            .children(atts.map((a) => attView(a, "list", inline.has(a.id)))))
           .when(comments.length > 0, (e) => e
             .child(div().h(1).bg(t.border))
             .child(div().text_size(11).font_semibold().text_color(t.dim).child(`COMMENTS · ${f.comment.total ?? comments.length}`))
             .children(comments.map((c) => v_flex().gap(4).p(10).rounded(8).bg(t.raised)
               .child(h_flex().gap(8).text_size(11).child(div().font_semibold().child(c.author?.displayName ?? "")).child(div().text_color(t.dim).child(when(c.created))))
-              .child(TextView.markdown(`c-${c.id}`, adf(c.body)).selectable()))))));
+              .child(commentViews[c.id]))))));
   }
 
   // Moves an issue to a column: the transition that leads to one of the column's statuses.
