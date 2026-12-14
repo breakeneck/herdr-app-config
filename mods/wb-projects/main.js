@@ -2,6 +2,7 @@
 // Toolbox's Projects tab). Click opens the project as a space on that machine,
 // or goes to the space already open there (green dot). The list lives in
 // ~/.config/herdr-app/remote-projects.json: { "projects": [{ machine, name, path }] }.
+// A machine running herdr-mobile gets this list too (syncMobile): the phone shows the same projects, in the same order.
 // Local projects: the same panel with props { local: true }: folders on this computer
 // (no machine chips, machine null), kept in local-projects.json.
 
@@ -58,6 +59,7 @@ export default class RemoteProjects extends View {
     try {
       this.raw = await readTextFile(this.file());
       this.projects = this.raw ? JSON.parse(this.raw).projects ?? [] : [];
+      this.loaded = true; // only a list that was really read is pushed to herdr-mobile
     } catch (e) {
       notify({ title: this.title, body: `Can't read ${this.file()}: ${e}`, level: "error" });
     }
@@ -76,6 +78,8 @@ export default class RemoteProjects extends View {
       await writeTextFile(this.file(), JSON.stringify({ projects: this.projects }, null, 2) + "\n", this.raw);
       await this.load();
     }
+    // Added, removed or reordered here: herdr-mobile on those machines shows the same list at once.
+    if (!this.local) for (const m of this.machines) if (m.state === "connected" && this.homes[m.name]) await this.syncMobile(m.name);
   }
 
   refreshMachines(cx) {
@@ -93,14 +97,17 @@ export default class RemoteProjects extends View {
           if (r.code === 0 && r.stdout) this.homes[m.name] = r.stdout.trim();
         } catch { /* unreachable: try again later */ }
       }
-      for (const m of this.machines) if (m.state === "connected" && this.homes[m.name]) await this.importMobile(m.name, cx);
+      for (const m of this.machines) if (m.state === "connected" && this.homes[m.name]) await this.syncMobile(m.name);
       cx.notify();
     });
   }
 
-  // Projects added from herdr-mobile on that machine (its ~/.config/herdr-mobile/projects.json, marked
-  // "from": "mobile") join this list; the mark is then cleared there, so this list owns them from now on.
-  async importMobile(machine, cx) {
+  // herdr-mobile on that machine shows this list: its ~/.config/herdr-mobile/projects.json is rewritten to this
+  // machine's projects here, same names and order, whenever they differ (every refresh, and after each change).
+  // Projects added on the phone meanwhile (marked "from": "mobile" there) join this list first.
+  // Nothing happens on a machine without herdr-mobile (no such file).
+  async syncMobile(machine) {
+    if (!this.loaded) return;
     const file = ".config/herdr-mobile/projects.json";
     let data;
     try {
@@ -108,19 +115,21 @@ export default class RemoteProjects extends View {
       if (r.code !== 0 || !r.stdout.trim()) return;
       data = JSON.parse(r.stdout);
     } catch { return; }
-    const fresh = (data.projects ?? []).filter((p) => p.from === "mobile");
-    if (!fresh.length) return;
-    let added = false;
-    for (const p of fresh) {
-      if (!this.projects.some((q) => q.machine === machine && this.abs(machine, q.path) === p.path)) {
-        this.projects.push({ machine, name: p.name || base(p.path), path: p.path }); added = true;
-      }
-      delete p.from;
+    const theirs = Array.isArray(data) ? data : data.projects ?? [];
+    const fresh = theirs.filter((p) => p.from === "mobile" && p.path
+      && !this.projects.some((q) => q.machine === machine && this.abs(machine, q.path) === p.path));
+    if (fresh.length) {
+      for (const p of fresh) this.projects.push({ machine, name: p.name || base(p.path), path: p.path });
+      const text = JSON.stringify({ projects: this.projects }, null, 2) + "\n";
+      try { await writeTextFile(this.file(), text, this.raw); this.raw = text; } catch { await this.load(); return; } // changed on disk: the next refresh
     }
-    if (added) await this.save();
-    const text = JSON.stringify(data, null, 2) + "\n";
+    const want = this.projects.filter((p) => p.machine === machine).map((p) => ({ machine, name: p.name, path: this.abs(machine, p.path) }));
+    if (want.some((p) => !p.path.startsWith("/"))) return;
+    if (!want.length && theirs.length) return; // an empty list here never wipes theirs (a lost or emptied file)
+    const same = theirs.length === want.length && theirs.every((p, i) => !p.from && p.name === want[i].name && p.path === want[i].path);
+    if (same) return;
+    const text = JSON.stringify({ projects: want }, null, 2) + "\n";
     await exec("sh", ["-c", `printf %s "$1" > "$HOME/${file}.tmp" && mv "$HOME/${file}.tmp" "$HOME/${file}"`, "sh", text], { on: machine, timeout: 10000 }).catch(() => {});
-    cx.notify();
   }
 
   abs(machine, path) {

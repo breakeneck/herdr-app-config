@@ -292,10 +292,20 @@ function buildState() {
     return { id: s.id, name: s.name, folder: s.folder, status, unread: tabs.reduce((n, t) => n + t.unread, 0), tabs, _cwds: tabs.flatMap((t) => t.terminals.map((x) => x.cwd)) };
   });
   const deepest = (p) => projects.filter((pr) => inside(p, pr.path)).sort((a, b) => b.path.length - a.path.length)[0];
+  // As the desktop's wb-projects (assign): a space named like a project is that project's (opened from it, or
+  // named so), also when its folder says otherwise (a moved folder, a parent-folder project like ~/dev); the
+  // rest go by where their terminals are now, then by the folder they were made in.
   const owner = new Map(); // space id -> project path
+  for (const p of projects) {
+    const s = spaces.find((s) => s.name && s.name === p.name && !owner.has(s.id));
+    if (s) owner.set(s.id, p.path);
+  }
   for (const s of spaces) {
-    let o = s.folder && deepest(s.folder);
-    if (!o) { const counts = {}; for (const c of s._cwds) { const d = c && deepest(c); if (d) counts[d.path] = (counts[d.path] || 0) + 1; } const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]; if (best) o = projects.find((p) => p.path === best[0]); }
+    if (owner.has(s.id)) continue;
+    let o = null;
+    const counts = {}; for (const c of s._cwds) { const d = c && deepest(c); if (d) counts[d.path] = (counts[d.path] || 0) + 1; }
+    const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]; if (best) o = projects.find((p) => p.path === best[0]);
+    if (!o) o = s.folder && deepest(s.folder);
     if (o) owner.set(s.id, o.path);
   }
   const plist = projects.map((p, i) => {
@@ -325,14 +335,14 @@ function rebuild() {
 
 // ---------- adopt: a new terminal becomes a tab in the herdr-app document ----------
 // Compare-and-set on the doc version; a conflict (the desktop wrote meanwhile) re-reads and retries.
-async function adopt(address, spaceId, tabId, folder, tabName) {
+async function adopt(address, spaceId, tabId, folder, tabName, spaceName) {
   for (let i = 0; i < 6; i++) {
     const r = await rpc('doc.get', { name: 'herdr-app' });
     const d = r.value && typeof r.value === 'object' ? r.value : { spaces: [] };
     d.spaces = d.spaces || [];
     if (d.spaces.some((s) => (s.tabs || []).some((t) => walk(t.root, []).includes(address)))) return; // the desktop got there first
     let sp = d.spaces.find((s) => s.id === spaceId);
-    if (!sp) { sp = { folder, id: spaceId, name: '', tabs: [] }; d.spaces.push(sp); }
+    if (!sp) { sp = { folder, id: spaceId, name: spaceName || '', tabs: [] }; d.spaces.push(sp); }
     sp.tabs = sp.tabs || [];
     let tb = sp.tabs.find((t) => t.id === tabId);
     if (!tb) sp.tabs.push(tb = { id: tabId, name: tabName || '', root: { children: [], id: tabId, type: 'row' } });
@@ -351,6 +361,18 @@ async function dropTab(spaceId, tabId) {
     const sp = (d.spaces || []).find((s) => s.id === spaceId);
     if (!sp || !(sp.tabs || []).some((t) => t.id === tabId)) { doc = d; scheduleRebuild(); return; }
     sp.tabs = sp.tabs.filter((t) => t.id !== tabId);
+    try { await rpc('doc.set', { name: 'herdr-app', value: d, version: r.version }); doc = d; scheduleRebuild(); return; }
+    catch (e) { if (!/conflict/i.test(e.message)) throw e; await new Promise((ok) => setTimeout(ok, 150)); }
+  }
+  throw new Error('doc kept changing');
+}
+// Close a space: drop it from the document (its terminals are ended first).
+async function dropSpace(spaceId) {
+  for (let i = 0; i < 6; i++) {
+    const r = await rpc('doc.get', { name: 'herdr-app' });
+    const d = r.value && typeof r.value === 'object' ? r.value : { spaces: [] };
+    if (!(d.spaces || []).some((s) => s.id === spaceId)) { doc = d; scheduleRebuild(); return; }
+    d.spaces = d.spaces.filter((s) => s.id !== spaceId);
     try { await rpc('doc.set', { name: 'herdr-app', value: d, version: r.version }); doc = d; scheduleRebuild(); return; }
     catch (e) { if (!/conflict/i.test(e.message)) throw e; await new Promise((ok) => setTimeout(ok, 150)); }
   }
@@ -603,7 +625,7 @@ async function handleApi(req, res, url) {
     let address = null; try { address = JSON.parse(r.stdout).address; } catch {}
     // The desktop app adopts labelled terminals into its document, but only while it runs: write the tab ourselves.
     if (address) {
-      try { await adopt(address, spaceId, tabId, cwd, body.kind === 'fable' ? 'Fable' : body.kind === 'sonnet' ? 'Sonnet' : body.kind === 'claude' ? 'Claude Code' : body.kind === 'sclaude' ? 'Claude Code · root' : ''); }
+      try { await adopt(address, spaceId, tabId, cwd, body.kind === 'fable' ? 'Fable' : body.kind === 'sonnet' ? 'Sonnet' : body.kind === 'claude' ? 'Claude Code' : body.kind === 'sclaude' ? 'Claude Code · root' : '', pr.name); } // a new space is named after its project, as on the desktop
       catch (e) { console.error('adopt', e.message); }
     }
     return send(res, 200, { ok: true, address, newSpace: !space });
@@ -653,6 +675,19 @@ async function handleApi(req, res, url) {
       catch (e) { ok = false; results.push({ terminal: 'doc', ok: false, error: e.message }); }
     }
     return send(res, ok ? 200 : 500, { ok, results, error: ok ? undefined : results.filter((r) => !r.ok).map((r) => r.terminal + ': ' + r.error).join('; ') });
+  }
+  if (p === '/api/close-space') {
+    // As the desktop's space.close: ends every terminal in the space, then the space goes (its project stays listed).
+    try { await fetchDoc(); } catch (e) { return send(res, 502, { error: 'core unavailable: ' + e.message }); }
+    const sp = ((doc && doc.spaces) || []).find((x) => x.id === body.spaceId);
+    if (!sp) return send(res, 404, { error: 'space not found' });
+    const failed = [];
+    for (const a of (sp.tabs || []).flatMap((tb) => walk(tb.root, []))) {
+      try { await rpc('terminal.kill', { terminal: a }); }
+      catch (e) { if (!/no terminal/i.test(e.message)) failed.push(a + ': ' + e.message); } // already gone counts as closed
+    }
+    if (!failed.length) { try { await dropSpace(sp.id); } catch (e) { failed.push('doc: ' + e.message); } }
+    return send(res, failed.length ? 500 : 200, { ok: !failed.length, error: failed.join('; ') || undefined });
   }
   if (p === '/api/commit') {
     // Like wb-changes: everything checked stages all; otherwise stage and commit just the checked paths (literal).

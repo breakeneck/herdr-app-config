@@ -65,8 +65,14 @@ What matters here:
   (popups), markdown, folder browser. `public/wide.js`: the desktop-browser layout (sidebar, tab pills,
   `TermView` live xterm cards per split, Changes panel with Tasks/PR/AI popups, column splitters).
   Scripts load in that order and share top-level names: **no duplicate top-level identifiers**.
-- Projects: `~/.config/herdr-mobile/projects.json`. deploy.sh writes the desktop's server projects there
-  and keeps entries added from the phone (`"from": "mobile"`) until the desktop's wb-projects imports them.
+- Projects: `~/.config/herdr-mobile/projects.json` is the desktop's Remote projects list for this machine. The
+  desktop's wb-projects (`syncMobile`) rewrites it, same names and order, every 20 s and after each change there;
+  deploy.sh does the same once. Entries added from the phone (`"from": "mobile"`) are taken into the desktop's list
+  first. The desktop's list lives on the Mac in `remote-projects.json` (gitignored).
+- Which space is which project's (`buildState`, as wb-projects `assign`): a space named like a project is that
+  project's; the rest go by their terminals' folders, then the space's own folder. `/api/new` names a new space
+  after its project. `/api/close-space` ends a space's terminals and drops it from the document (the phone's
+  Close space button, the wide sidebar's ×).
 - `sync-config.py` (run on the Mac; part of deploy): desktop shared.json settings (AI models and picks,
   task sources and accounts, MR recent targets, project colors) → workbench.json, and Keychain tokens
   (herdr-jira / herdr-trello / herdr-gitlab) → secrets.json. `--no-secrets` / `NO_SECRETS=1` skips tokens.

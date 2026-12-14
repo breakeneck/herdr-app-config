@@ -146,7 +146,9 @@ function tabsHtml(spaces) {
       if (!t.terminals.length) h += `<div class="trow">${dot(t.status)}<div class="main"><div class="name">${esc(named ? t.name : 'Tab ' + t.index)}</div><div class="sub">no terminals</div></div>${x}</div>`;
     }
   }
-  return h ? `<div class="tlist">${h}</div>` : '<div class="empty">No tabs</div>';
+  // Close space: as on the desktop, ends everything in it; the project stays in the list, closed.
+  const close = spaces.length ? `<div class="spacex"><button class="danger" data-act="closespace" data-s="${esc(spaces.map((s) => s.id).join(','))}">Close space</button></div>` : '';
+  return (h ? `<div class="tlist">${h}</div>` : '<div class="empty">No tabs</div>') + close;
 }
 // ---- sections: collapsible like the desktop workbench (wb-*/section.js): click the title, ▾/▸ in front ----
 const I_BRANCH = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></svg>'; // Lucide (ISC)
@@ -321,6 +323,19 @@ const acts = {
     toast('Closing...', 10000);
     const r = await api('/api/close-tab', { spaceId: s.id, tabId: t.id });
     toast(r.ok ? 'Closed' : 'Close failed: ' + (r.error || 'error'), r.ok ? 1500 : 6000);
+  },
+  async closespace(el, e) {
+    if (e) e.stopPropagation();
+    const sp = String(el.dataset.s || '').split(',').map(spaceById).filter(Boolean); if (!sp.length) return;
+    const terms = sp.flatMap((s) => s.tabs.flatMap((t) => t.terminals));
+    const risky = terms.filter((x) => x.status === 'working' || x.status === 'blocked');
+    const warn = risky.map((x) => `\nWarning: ${x.app || x.program} ${x.address} is ${x.status}.`).join('');
+    const pr = state.projects.find((p) => p.spaces.includes(sp[0].id));
+    if (!confirm(`Close space ${(pr && pr.name) || sp[0].name || 'space'}? Ends ${terms.length} terminal(s) in ${sp.reduce((n, s) => n + s.tabs.length, 0)} tab(s).${warn}`)) return;
+    toast('Closing...', 20000);
+    let err = '';
+    for (const s of sp) { const r = await api('/api/close-space', { spaceId: s.id }); if (!r.ok) err = r.error || 'error'; }
+    toast(err ? 'Close failed: ' + err : 'Closed', err ? 6000 : 1500);
   },
   async new(el) {
     if (el.disabled) return;

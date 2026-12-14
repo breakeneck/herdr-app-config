@@ -95,13 +95,14 @@ function sideOpen(k, def) { try { const v = localStorage.getItem('hm-fold-' + k)
 function sideHtml() {
   const open = state.projects.filter((p) => p.open), closed = state.projects.filter((p) => !p.open);
   const sel = (k, id) => view.kind === k && String(view.id) === String(id) ? ' sel' : '';
-  const item = (go, name, right, status, cls, unread) => `<div class="sitem${cls}" data-go="${go}">${tile(name)}<span class="sname${unread ? ' unread' : ''}">${esc(name)}</span>${udot(unread)}<span class="sright">${right}</span>${statusMark(status)}</div>`;
+  // ids: the item's open spaces, which its × closes (shown on hover, as a tab's).
+  const item = (go, name, right, status, cls, unread, ids) => `<div class="sitem${cls}" data-go="${go}">${tile(name)}<span class="sname${unread ? ' unread' : ''}">${esc(name)}</span>${udot(unread)}<span class="sright">${right}</span>${statusMark(status)}${ids && ids.length ? `<button class="x" data-act="closespace" data-s="${esc(ids.join(','))}" title="Close space">×</button>` : ''}</div>`;
   const br = (g) => g ? `${esc(g.branch)}${g.behind ? ` <span class="behind">↓${g.behind}</span>` : ''}${g.ahead ? ` <span class="ahead">↑${g.ahead}</span>` : ''}` : '';
   let h = `<div class="shead"><span class="logo">❖</span><b>Herdr</b><span class="flex"></span>${bellBtn('ghost')}<button class="ghost" data-go="/add" title="Add project">＋</button></div>
     <details class="sfold spaces" data-fold="wspaces"${sideOpen('wspaces', true) ? ' open' : ''}><summary><span class="mark"></span>Spaces</summary>
     <div class="smachine">${esc(state.machine || 'server')}<span class="okdot"></span></div>`;
-  h += open.map((p) => item('/p/' + p.idx, p.name, br(p.git), p.status, sel('p', p.idx), p.unread)).join('');
-  h += state.other.map(spaceById).filter(Boolean).map((s) => item('/o/' + encodeURIComponent(s.id), s.name || short(s.folder), '', s.status, sel('o', s.id), s.unread)).join('');
+  h += open.map((p) => item('/p/' + p.idx, p.name, br(p.git), p.status, sel('p', p.idx), p.unread, p.spaces)).join('');
+  h += state.other.map(spaceById).filter(Boolean).map((s) => item('/o/' + encodeURIComponent(s.id), s.name || short(s.folder), '', s.status, sel('o', s.id), s.unread, [s.id])).join('');
   if (!open.length && !state.other.length) h += '<div class="cnote">No open spaces</div>';
   h += '</details>';
   h += `<details class="sfold" data-fold="wprojects"${sideOpen('wprojects', false) ? ' open' : ''}><summary><span class="mark"></span>Projects<span class="pill">${closed.length}</span></summary>
