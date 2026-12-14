@@ -12,15 +12,15 @@ Desktop browser (≥1000px): a layout shaped like the Herdr desktop app's window
 - **Source of truth: the git repo on the Mac**, `~/.config/herdr-app` (GitHub
   `breakeneck/herdr-app-config`), folder `mobile/`. That repo is also the whole config of the
   Herdr desktop app (layouts, keys, mods).
-- `~/herdr-mobile` on `server` is a **deployed copy** (no git). `mobile/deploy.sh` (run on the Mac)
+- `~/dev/harness/herdr-mobile` on `server` is a **deployed copy** (no git). `mobile/deploy.sh` (run on the Mac)
   rsyncs `mobile/` there with `--delete`, runs `npm install`, rewrites the systemd unit and restarts.
-- If you are an agent working **on the server** in `~/herdr-mobile`: your edits go live after
-  `systemctl --user restart herdr-mobile`, but `~/herdr-mobile` is not a git checkout. Commit from the
+- If you are an agent working **on the server** in `~/dev/harness/herdr-mobile`: your edits go live after
+  `systemctl --user restart herdr-mobile`, but `~/dev/harness/herdr-mobile` is not a git checkout. Commit from the
   server yourself: clone `https://github.com/breakeneck/herdr-app-config.git` (https: git's credential store has a token that
   can push; the server's SSH key is a deploy key of another repo, read-only here)
   into your scratch dir, `rsync -a --exclude node_modules --exclude .git --exclude package-lock.json
-  --exclude .deployed --exclude AGENTS.md ~/herdr-mobile/ mobile/`, commit, push. Then refresh the
-  server's `.deployed` (`cd ~/herdr-mobile && find . -path ./node_modules -prune -o -type f ! -name .deployed
+  --exclude .deployed --exclude AGENTS.md ~/dev/harness/herdr-mobile/ mobile/`, commit, push. Then refresh the
+  server's `.deployed` (`cd ~/dev/harness/herdr-mobile && find . -path ./node_modules -prune -o -type f ! -name .deployed
   ! -name package-lock.json -print | sort | xargs sha256sum > .deployed`) so `deploy.sh` doesn't see drift.
   Tell the person to `git pull` on the Mac. (`mobile/pull-from-server.sh` on the Mac is the other way.)
   `deploy.sh` refuses to run while the server has changes the repo lacks, so nothing is lost silently.

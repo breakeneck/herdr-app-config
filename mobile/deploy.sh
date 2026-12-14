@@ -5,10 +5,10 @@ HOST="${HOST:-server}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJ_SRC="${PROJECTS_SRC:-$HERE/../remote-projects.json}"
 
-# The server copy may have been edited there (an agent working in ~/herdr-mobile): don't wipe that.
+# The server copy may have been edited there (an agent working in ~/dev/harness/herdr-mobile): don't wipe that.
 # Each deploy leaves .deployed (sha256 of every file it put there); anything changed or added since is drift.
 LIST='find . -path ./node_modules -prune -o -type f ! -name .deployed ! -name package-lock.json -print | sort'
-DRIFT=$(ssh "$HOST" "cd ~/herdr-mobile 2>/dev/null && [ -f .deployed ] && { sha256sum -c --quiet .deployed 2>/dev/null | cut -d: -f1; $LIST | comm -13 <(cut -c67- .deployed | sort) -; }" || true)
+DRIFT=$(ssh "$HOST" "cd ~/dev/harness/herdr-mobile 2>/dev/null && [ -f .deployed ] && { sha256sum -c --quiet .deployed 2>/dev/null | cut -d: -f1; $LIST | comm -13 <(cut -c67- .deployed | sort) -; }" || true)
 if [ -n "$DRIFT" ] && [ "${FORCE:-}" != 1 ]; then
   echo "The server has changes this repo doesn't (edited there?):" >&2
   echo "$DRIFT" | sed 's/^/  /' >&2
@@ -16,8 +16,8 @@ if [ -n "$DRIFT" ] && [ "${FORCE:-}" != 1 ]; then
   exit 1
 fi
 
-rsync -a --delete --exclude node_modules --exclude .git --exclude package-lock.json --exclude .deployed "$HERE"/ "$HOST:herdr-mobile/"
-ssh "$HOST" "cd ~/herdr-mobile && ln -sfn CLAUDE.md AGENTS.md && $LIST | xargs sha256sum > .deployed"  # AGENTS.md: the same brief for non-Claude agents (gitignored here)
+rsync -a --delete --exclude node_modules --exclude .git --exclude package-lock.json --exclude .deployed "$HERE"/ "$HOST:dev/harness/herdr-mobile/"
+ssh "$HOST" "cd ~/dev/harness/herdr-mobile && ln -sfn CLAUDE.md AGENTS.md && $LIST | xargs sha256sum > .deployed"  # AGENTS.md: the same brief for non-Claude agents (gitignored here)
 
 # Remote projects for this machine -> ~/.config/herdr-mobile/projects.json: the desktop's list, plus
 # projects added on the phone ("from": "mobile") that the desktop hasn't taken over yet.
@@ -58,7 +58,7 @@ python3 "$HERE/sync-config.py" ${NO_SECRETS:+--no-secrets} "$HOST"
 ssh "$HOST" 'bash -s' <<'REMOTE'
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
-cd ~/herdr-mobile
+cd ~/dev/harness/herdr-mobile
 npm install --omit=dev --no-audit --no-fund
 mkdir -p ~/.config/systemd/user
 cat > ~/.config/systemd/user/herdr-mobile.service <<UNIT
@@ -67,7 +67,7 @@ Description=Herdr mobile web service
 After=network-online.target
 
 [Service]
-WorkingDirectory=%h/herdr-mobile
+WorkingDirectory=%h/dev/harness/herdr-mobile
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PORT=7681
 # Optional settings and keys (ASR_PROVIDER, ASR_API_KEY, ASR_MODEL, ASR_LANGUAGE, ASR_URL for dictation); kept across deploys.
