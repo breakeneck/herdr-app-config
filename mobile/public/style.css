@@ -300,6 +300,7 @@ details.fold[open]>summary{background:var(--raised)}
 .sendbox textarea,.sendbox .ta{height:38px}
 .sendbox .ta{overflow-y:auto;white-space:pre-wrap;word-break:break-word;outline:none;line-height:1.35;-webkit-user-select:text;user-select:text}
 .sendbox .ta:empty::before{content:attr(data-ph);color:var(--dim);pointer-events:none}
+.attbtn{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .attbtn .ico{width:17px;height:17px}
 .sendbtn{flex:none;width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center}
 .sendbtn .ico{width:17px;height:17px;color:var(--on-accent)}
@@ -349,6 +350,20 @@ button.fablebtn{border-color:var(--fable);color:var(--fable)}
 .tcard.m-sonnet .chead{box-shadow:inset 0 -2px 0 var(--sonnet)}
 .tpill.m-sonnet.on{border-color:var(--sonnet)}
 button.sonnetbtn{border-color:var(--sonnet);color:var(--sonnet)}
+/* Claude as root (sclaude): red ROOT tag, the terminal tinted red whatever the model (as the desktop's wb-tabs / wb-pane). */
+:root{--root:#e5484d}
+.mtag.root{color:#ffffff;background:var(--root);border-color:var(--root);font-weight:700}
+.termscreen.m-root header.bar{border-bottom:2px solid var(--root);box-shadow:inset 0 -6px 12px -10px var(--root)}
+.termscreen.m-root{box-shadow:inset 0 0 0 2px var(--root)}
+.tcard.m-root{border-color:var(--root)}
+.tcard.m-root .chead{box-shadow:inset 0 -2px 0 var(--root)}
+.tpill.m-root.on{border-color:var(--root)}
+button.rootbtn{border-color:var(--root);color:var(--root);font-weight:600}
+.newmenu .danger{color:var(--root);font-weight:600}
+/* Jira attachments in a task sheet */
+.atts{display:flex;flex-direction:column;gap:8px;margin:4px 0 12px}
+.atts .attimg{max-width:100%;border-radius:8px;border:1px solid var(--border);display:block}
+.atts .attfile{font-size:14px}
 /* Terminal screen title: program line + the chat's title under it */
 .termscreen header.bar h1{display:flex;flex-direction:column;min-width:0;line-height:1.2}
 .termscreen header.bar h1 .tl1,.termscreen header.bar h1 .tl2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

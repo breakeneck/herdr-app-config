@@ -3,7 +3,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // A Claude terminal's model (state: x.model, e.g. "fable", "opus", "claude-opus-5-5") as a family + a coloured tag.
 const modelFamily = (x) => { const m = String((x && x.model) || '').toLowerCase(); return ['fable', 'opus', 'sonnet', 'haiku'].find((f) => m.includes(f)) || (m ? 'other' : ''); };
-const modelTag = (x) => { const f = modelFamily(x); return f ? `<span class="mtag ${f}">${esc(f === 'other' ? x.model : f[0].toUpperCase() + f.slice(1))}</span>` : ''; };
+// Claude as root (sclaude) gets a red ROOT tag before the model's.
+const modelTag = (x) => { const f = modelFamily(x); return (x && x.root ? '<span class="mtag root">ROOT</span>' : '') + (f ? `<span class="mtag ${f}">${esc(f === 'other' ? x.model : f[0].toUpperCase() + f.slice(1))}</span>` : ''); };
 let state = { projects: [], spaces: [], other: [] };
 let ws, view = null, term = null;
 
@@ -58,6 +59,7 @@ const shortName = (name, x) => {
   const f = modelFamily(x);
   let n = String(name || '').replace(/^Claude Code\b/, 'Claude');
   if (f && f !== 'other') n = n.replace(new RegExp('(^|\\s*·\\s*)' + f + '$', 'i'), '');
+  if (x && x.root) n = n.replace(/\s*·\s*root$/i, ''); // the ROOT tag says it
   return n || progName(x);
 };
 // The project (else the space) that holds a terminal: its name leads the terminal's titles.
@@ -177,7 +179,7 @@ function project() {
   const sp = p.spaces.map(spaceById).filter(Boolean);
   return `<header class="bar"><button class="icon" data-go="/">‹</button><h1>${esc(p.name)}</h1><button class="icon" data-act="reload" aria-label="Refresh" title="Refresh">⟳</button></header>
   ${fold('branch', `${I_BRANCH}<span class="ft" id="pgit">${gitLine(p.git) || 'Branch'}</span>`, '<div id="branches" class="fbody">Loading...</div>')}
-  <div class="actions"><button class="primary" data-act="new" data-kind="claude">+ Claude</button><button class="fablebtn" data-act="new" data-kind="fable">+ Fable</button><button class="sonnetbtn" data-act="new" data-kind="sonnet">+ Sonnet</button><button data-act="new" data-kind="shell">+ Shell</button></div>
+  <div class="actions"><button class="primary" data-act="new" data-kind="claude">+ Claude</button><button class="fablebtn" data-act="new" data-kind="fable">+ Fable</button><button class="sonnetbtn" data-act="new" data-kind="sonnet">+ Sonnet</button><button data-act="new" data-kind="shell">+ Shell</button><button class="rootbtn" data-act="new" data-kind="sclaude">+ Claude · root</button></div>
   <div id="tabs">${p.open ? tabsHtml(sp) : '<div class="empty">No open space. The buttons create one.</div>'}</div>
   ${fold('changes', '<span class="ft">Changes</span><span class="pill" id="ccount"></span>',
     `<div id="changes"><div id="callrow"></div><div id="clist"><div class="cnote">Loading changes…</div></div>
@@ -404,7 +406,7 @@ function termHead() {
   const f = modelFamily(info), html = `<span class="tl1">${esc([own, info ? progName(info) : ''].filter(Boolean).join(' · '))} ${modelTag(info)}${costTag(info && info.cost)} <span class="sub">${esc(tAddr)}</span></span>${sub ? `<span class="tl2">${esc(sub)}</span>` : ''}`;
   if (h.innerHTML !== html) h.innerHTML = html;
   const ub = $('#kusage'); if (ub) ub.hidden = !(info && (info.app === 'claude-code' || info.model));
-  ts.className = 'termscreen' + (f ? ' m-' + f : '');
+  ts.className = 'termscreen' + (info && info.root ? ' m-root' : f ? ' m-' + f : '');
 }
 function openTerm(addr) {
   tAddr = addr; backHash = findOwner(addr);
@@ -414,7 +416,7 @@ function openTerm(addr) {
   <div class="conn" id="conn">Disconnected. Tap to reconnect.</div>
   <div id="xt"></div>
   <div class="keys"><button id="kusage" hidden>Usage</button><button data-k="down" aria-label="Down">↓</button><button data-k="up" aria-label="Up">↑</button><button data-k="enter">Enter</button><button data-k="esc">Esc</button><button data-k="ctrlc">^C</button><button id="kpaste">Paste</button></div>
-  <div class="sendbox"><button class="micbtn attbtn" id="attbtn" aria-label="Attach file" title="Attach file">${I_CLIP}</button><input type="file" id="attfile" multiple hidden><div class="sendwrap"><div id="sendtxt" class="ta" contenteditable="true" role="textbox" aria-multiline="true" data-ph="Reply (pasted + Enter)"></div><canvas id="wave" class="wave"></canvas><span class="wavemsg">Transcribing…</span></div><div class="sbtns"><button class="micbtn" id="micbtn" hidden aria-label="Dictate" title="Dictate">${I_MIC}</button><input type="file" id="micfile" accept="audio/*" capture hidden><button class="primary sendbtn" id="sendbtn" aria-label="Send" title="Send">${I_SEND}</button></div></div></div>`;
+  <div class="sendbox"><button class="micbtn attbtn" id="attbtn" aria-label="Attach a photo (hold: any file)" title="Attach a photo (hold: any file)">${I_CLIP}</button><input type="file" id="attfile" accept="image/*" multiple hidden><input type="file" id="attany" multiple hidden><div class="sendwrap"><div id="sendtxt" class="ta" contenteditable="true" role="textbox" aria-multiline="true" data-ph="Reply (pasted + Enter)"></div><canvas id="wave" class="wave"></canvas><span class="wavemsg">Transcribing…</span></div><div class="sbtns"><button class="micbtn" id="micbtn" hidden aria-label="Dictate" title="Dictate">${I_MIC}</button><input type="file" id="micfile" accept="audio/*" capture hidden><button class="primary sendbtn" id="sendbtn" aria-label="Send" title="Send">${I_SEND}</button></div></div></div>`;
   termHead();
   $('#back').onclick = () => (location.hash = backHash);
   term = new Terminal({ fontSize: termFont(), fontFamily: 'ui-monospace, Menlo, "DejaVu Sans Mono", monospace', theme: isLight() ? XT_LIGHT : XT_DARK, scrollback: 3000, cursorBlink: false, allowProposedApi: true });
@@ -652,8 +654,15 @@ function setupReplyBox(el) {
     if (el.querySelector('*:not(br):not(div)') || el.querySelector('div div')) { const t = el.value; el.textContent = t; caretEnd(el); }
     if (!el.innerText.trim() && !el.querySelector('img')) el.innerHTML = '';
   });
-  $('#attbtn').onclick = () => $('#attfile').click();
-  $('#attfile').onchange = (e) => { const fs = [...(e.target.files || [])]; e.target.value = ''; fs.forEach(uploadImage); };
+  // The clip opens the phone's gallery at once (accept image/*: no camera / files chooser first);
+  // held (or right-clicked), it picks any file (.md, .pdf...).
+  const ab = $('#attbtn'); let holdT = null, held = false;
+  ab.addEventListener('pointerdown', () => { held = false; clearTimeout(holdT); holdT = setTimeout(() => { held = true; $('#attany').click(); }, 550); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) ab.addEventListener(ev, () => clearTimeout(holdT));
+  ab.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!held) { held = true; $('#attany').click(); } });
+  ab.onclick = () => { if (held) { held = false; return; } $('#attfile').click(); };
+  const picked = (e) => { const fs = [...(e.target.files || [])]; e.target.value = ''; fs.forEach(uploadImage); };
+  $('#attfile').onchange = picked; $('#attany').onchange = picked;
 }
 function caretEnd(el) { const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
 let uploads = 0;

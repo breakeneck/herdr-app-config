@@ -265,6 +265,13 @@ function modelOf(t) {
   }
   return (t.labels && t.labels['herdr.model']) || claudeDefaultModel();
 }
+// Claude as root (the server's sclaude: claude under sudo), as the desktop's wb-tabs / wb-pane rootOf: a red ROOT tag.
+// Only while Claude runs there: the shell left after it exits is the person's own again.
+function rootOf(t) {
+  if (!modelOf(t)) return false;
+  if (t.labels && t.labels['herdr.root']) return true;
+  return [...((t.foreground && t.foreground.argv) || []), ...(t.argv || [])].some((a) => /(^|[\s\/;'"])(sclaude|sudo)([\s;]|$)/.test(String(a)));
+}
 function buildState() {
   const tmap = new Map(terminals.map((t) => [t.address, t]));
   const spaces = ((doc && doc.spaces) || []).map((s) => {
@@ -276,7 +283,7 @@ function buildState() {
         if (st === 'done' && seen.has(t.address)) st = 'idle';
         tstatus = worst(tstatus, st);
         any = true;
-        return { address: t.address, title: t.title || '', program: (t.foreground && t.foreground.name) || (t.argv && t.argv[0]) || '', app: (t.status && t.status.app) || '', model: modelOf(t), cost: (costs.get(t.address) || {}).total || 0, req: (costs.get(t.address) || {}).req || 0, ask: (costs.get(t.address) || {}).prompt || '', status: st || 'idle', since: t.status_ms || 0, msg: (t.status && t.status.msg) || '', cwd: t.cwd, cols: t.cols, rows: t.rows };
+        return { address: t.address, title: t.title || '', program: (t.foreground && t.foreground.name) || (t.argv && t.argv[0]) || '', app: (t.status && t.status.app) || '', model: modelOf(t), root: rootOf(t), cost: (costs.get(t.address) || {}).total || 0, req: (costs.get(t.address) || {}).req || 0, ask: (costs.get(t.address) || {}).prompt || '', status: st || 'idle', since: t.status_ms || 0, msg: (t.status && t.status.msg) || '', cwd: t.cwd, cols: t.cols, rows: t.rows };
       });
       status = worst(status, tstatus);
       const unread = terms.filter((x) => x.status === 'done').length; // finished while nobody looked
@@ -564,6 +571,12 @@ async function handleApi(req, res, url) {
     try { return send(res, 200, { text: await asr.transcribe(Buffer.concat(chunks), req.headers['content-type']) }); }
     catch (e) { return send(res, 502, { error: e.message }); }
   }
+  // A Jira attachment's bytes (images shown inline in a task): Jira needs the account's auth, the browser can't load it itself.
+  if (req.method === 'GET' && p === '/api/task-att') {
+    try { const a = await tasksApi.attachment((await repoFor(url.searchParams.get('project'))).key, url.searchParams.get('id'));
+      res.writeHead(200, { 'content-type': a.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" }); return res.end(a.buf); }
+    catch (e) { return send(res, 502, { error: e.message }); }
+  }
   if (req.method === 'GET') { const g = await workbenchGet(p, url.searchParams); if (g) return send(res, g.code || (g.error ? 500 : 200), g); }
   if (req.method !== 'POST') return send(res, 405, { error: 'POST required' });
   const body = await readBody(req);
@@ -583,15 +596,28 @@ async function handleApi(req, res, url) {
     // fable / sonnet: Claude Code on that model; the label marks it even before claude shows in the foreground.
     if (body.kind === 'fable' || body.kind === 'sonnet') args.push('--label', 'herdr.model=' + body.kind, '--', 'bash', '-ic', `claude --model ${body.kind}; exec bash -i`);
     else if (body.kind === 'claude') args.push('--', 'bash', '-ic', 'claude; exec bash -i');
+    // sclaude: Claude Code as root (sudo asks for the password in the terminal), as the desktop's New-tab "Claude Code · root".
+    else if (body.kind === 'sclaude') args.push('--label', 'herdr.root=1', '--', 'bash', '-ic', 'sclaude; exec bash -i');
     const r = await run(HC, args);
     if (!r.ok) return send(res, 500, { error: (r.stderr || r.stdout).trim() });
     let address = null; try { address = JSON.parse(r.stdout).address; } catch {}
     // The desktop app adopts labelled terminals into its document, but only while it runs: write the tab ourselves.
     if (address) {
-      try { await adopt(address, spaceId, tabId, cwd, body.kind === 'fable' ? 'Fable' : body.kind === 'sonnet' ? 'Sonnet' : body.kind === 'claude' ? 'Claude Code' : ''); }
+      try { await adopt(address, spaceId, tabId, cwd, body.kind === 'fable' ? 'Fable' : body.kind === 'sonnet' ? 'Sonnet' : body.kind === 'claude' ? 'Claude Code' : body.kind === 'sclaude' ? 'Claude Code · root' : ''); }
       catch (e) { console.error('adopt', e.message); }
     }
     return send(res, 200, { ok: true, address, newSpace: !space });
+  }
+  if (p === '/api/mkdir') {
+    // A new folder in the folder browser (Add project): one name, inside a folder that exists.
+    let parent = String(body.parent || '').replace(/^~(?=$|\/)/, HOME);
+    try { parent = fs.realpathSync(parent); if (!fs.statSync(parent).isDirectory()) throw new Error(); } catch { return send(res, 400, { error: 'Not a folder: ' + parent }); }
+    const name = String(body.name || '').trim();
+    if (!name || name === '.' || name === '..' || /[\/\0]/.test(name) || name.length > 255) return send(res, 400, { error: 'Bad folder name' });
+    const dir = path.join(parent, name);
+    try { fs.mkdirSync(dir); }
+    catch (e) { return send(res, e.code === 'EEXIST' ? 409 : 403, { error: e.code === 'EEXIST' ? 'Already exists: ' + name : e.code === 'EACCES' ? 'Permission denied' : e.message }); }
+    return send(res, 200, { ok: true, path: dir });
   }
   if (p === '/api/projects/add') {
     let dir = String(body.path || '').replace(/^~(?=$|\/)/, HOME).replace(/\/+$/, '') || '/';

@@ -1,9 +1,13 @@
 'use strict';
 // Tasks for a repo, as the desktop's wb-tasks shows them: the repo's source (shared "wb.tasks.sources"
-// mirrored into workbench.json) is Jira (my open issues by board column, plus the project's backlog) or
+// mirrored into workbench.json) is Jira (the project's board by its columns, or "Mine": my open issues by
+// board column; a scrum board also gets its backlog) or
 // a Trello board (its lists and cards). Tokens come from secrets.json.
 
 const MINE_JQL = 'assignee = currentUser() AND statusCategory != Done ORDER BY Rank ASC';
+// The board's own issues (Done only from the last 14 days, as a kanban board shows them); a scrum board: its open sprints.
+const boardJql = (type) => type === 'scrum' ? 'sprint in openSprints() ORDER BY Rank ASC'
+  : 'statusCategory != Done OR statusCategoryChangedDate >= -14d ORDER BY Rank ASC';
 const backlogJql = (project) => `project = "${project}" AND sprint is EMPTY AND statusCategory != Done ORDER BY rank ASC`;
 const TRELLO = 'https://api.trello.com/1';
 const qs = (o) => Object.entries(o).filter(([, v]) => v != null).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
@@ -35,21 +39,24 @@ function make(conf) {
     if (!r.ok) throw Object.assign(new Error(`Jira ${r.status}: ${(await r.text()).slice(0, 200)}`), { status: r.status });
     return r.status === 204 ? null : r.json();
   }
-  const boards = new Map(); // base|project -> { columns, estimate }
-  async function boardConfig(c, project) {
-    const k = c.base + '|' + project;
-    if (boards.has(k)) return boards.get(k);
+  // A project's boards; the one that belongs to the project (its location) wins over one that merely shows it.
+  const projectBoards = async (c, project) => (await jira(c, `/rest/agile/1.0/board?projectKeyOrId=${encodeURIComponent(project)}&maxResults=50`)).values || [];
+  const pickBoard = (list, project) => list.find((b) => b.location && b.location.projectKey === project) || list[0] || null;
+  const boards = new Map(); // base|project|board -> { columns, estimate }, for 10 minutes
+  // A board's columns in board order and its estimation field; without a board id, the project's own board.
+  async function boardConfig(c, project, boardId) {
+    const k = c.base + '|' + project + '|' + (boardId || ''), hit = boards.get(k);
+    if (hit && Date.now() - hit.at < 600000) return hit.cfg;
     let cfg = null;
     try {
-      const { values = [] } = await jira(c, `/rest/agile/1.0/board?projectKeyOrId=${encodeURIComponent(project)}&maxResults=50`);
-      const board = values.find((b) => b.location && b.location.projectKey === project) || values[0];
+      const board = boardId ? { id: boardId } : pickBoard(await projectBoards(c, project), project);
       if (board) {
         const x = await jira(c, `/rest/agile/1.0/board/${board.id}/configuration`);
         cfg = { columns: ((x.columnConfig || {}).columns || []).map((col) => ({ name: col.name, statuses: (col.statuses || []).map((s) => String(s.id)) })),
           estimate: x.estimation && x.estimation.type === 'field' ? (x.estimation.field || {}).fieldId || null : null };
       }
     } catch {}
-    boards.set(k, cfg);
+    boards.set(k, { cfg, at: Date.now() });
     return cfg;
   }
   function estimateText(fields, field) {
@@ -62,15 +69,63 @@ function make(conf) {
   const slim = (i, est) => ({ id: i.key, key: i.key, title: i.fields.summary, status: (i.fields.status || {}).name || '', statusId: String((i.fields.status || {}).id || ''),
     cat: ((i.fields.status || {}).statusCategory || {}).key || '', type: (i.fields.issuetype || {}).name || '', project: (i.fields.project || {}).key || '', estimate: estimateText(i.fields, est) });
 
-  async function jiraList(acc) {
-    const c = jiraCreds(acc), fields = ['summary', 'status', 'issuetype', 'labels', 'project'];
+  // The account's saved board (desktop ⚙: project, board, show), else the project's own; null without a project.
+  const soleProject = new Map(); // base -> the site's only project key ('' when it has several)
+  async function accBoard(c, acc) {
+    // No project saved: a site with exactly one project means that one (as the desktop).
+    if (!acc.project) {
+      if (!soleProject.has(c.base)) {
+        const { values = [] } = await jira(c, '/rest/api/3/project/search?maxResults=2').catch(() => ({}));
+        soleProject.set(c.base, values.length === 1 ? values[0].key : '');
+      }
+      acc = { ...acc, project: soleProject.get(c.base) };
+      if (!acc.project) return null;
+    }
+    if (acc.board && acc.board.id) return { ...acc.board, project: acc.project };
+    const b = pickBoard(await projectBoards(c, acc.project).catch(() => []), acc.project);
+    return b ? { id: b.id, name: b.name, type: b.type, project: acc.project } : null;
+  }
+  // As the desktop's wb-tasks: the board by its columns unless "Mine" (here, or the account's show: "mine").
+  async function jiraList(acc, mine) {
+    const c = jiraCreds(acc), board = await accBoard(c, acc);
+    if (board && !acc.project) acc = { ...acc, project: board.project };
+    if (board && !mine && acc.show !== 'mine') return jiraBoard(acc, c, board);
+    const r = await jiraMine(acc, c, board);
+    return { ...r, canBoard: Boolean(board) };
+  }
+  async function jiraBoard(acc, c, board) {
+    const fields = ['summary', 'status', 'issuetype', 'labels', 'project'];
+    const cfg = await boardConfig(c, acc.project, board.id), est = cfg && cfg.estimate;
+    const f = [...fields, ...(est ? [est] : [])].join(',');
+    const backlogP = board.type === 'scrum'
+      ? jira(c, '/rest/api/3/search/jql', { jql: backlogJql(acc.project), fields: f.split(','), maxResults: 50 }).catch(() => ({ issues: [] })) : { issues: [] };
+    // The board's issues (its own filter), paged until all are in (up to 500).
+    const issues = [];
+    for (let startAt = 0; issues.length < 500;) {
+      const r = await jira(c, `/rest/agile/1.0/board/${board.id}/issue?jql=${encodeURIComponent(boardJql(board.type))}&fields=${f}&maxResults=100&startAt=${startAt}`);
+      issues.push(...(r.issues || [])); startAt += (r.issues || []).length;
+      if (!(r.issues || []).length || startAt >= (r.total || 0)) break;
+    }
+    const groups = ((cfg && cfg.columns) || []).map((col) => ({ id: `${acc.project}:${col.name}`, name: col.name, statuses: col.statuses, items: [] }));
+    for (const i of issues) {
+      const sid = String((i.fields.status || {}).id || '');
+      let g = groups.find((x) => x.statuses.includes(sid));
+      if (!g) { const name = (i.fields.status || {}).name || 'No status'; g = groups.find((x) => x.id === `${acc.project}:?${name}`); if (!g) groups.push(g = { id: `${acc.project}:?${name}`, name, statuses: [sid], items: [] }); }
+      g.items.push(slim(i, est));
+    }
+    const { issues: backlog = [] } = await backlogP;
+    if (backlog.length) groups.push({ id: 'backlog', name: `Backlog · ${acc.project}`, statuses: [], items: backlog.map((i) => slim(i, est)), backlog: true });
+    return { kind: 'jira', account: acc.email, site: acc.site, board: board.name, show: 'board', canBoard: true, groups, count: issues.length };
+  }
+  async function jiraMine(acc, c, board) {
+    const fields = ['summary', 'status', 'issuetype', 'labels', 'project'];
     const search = (jql, f, maxResults) => jira(c, '/rest/api/3/search/jql', { jql, fields: f, maxResults });
     let { issues = [] } = await search(MINE_JQL, fields, 100);
     const keys = [...new Set([...issues.map((i) => (i.fields.project || {}).key), acc.project].filter(Boolean))];
-    const cfgs = {}; for (const k of keys) cfgs[k] = await boardConfig(c, k);
+    const cfgs = {}; for (const k of keys) cfgs[k] = await boardConfig(c, k, k === acc.project && board ? board.id : undefined);
     const est = [...new Set(Object.values(cfgs).map((x) => x && x.estimate).filter(Boolean))];
     if (est.length) ({ issues = [] } = await search(MINE_JQL, [...fields, ...est], 100));
-    const backlog = acc.project ? (await search(backlogJql(acc.project), [...fields, ...est], 50)).issues || [] : [];
+    const backlog = acc.project && (!board || board.type === 'scrum') ? (await search(backlogJql(acc.project), [...fields, ...est], 50)).issues || [] : [];
     // Columns per project (projects with most of my issues first); unmapped statuses get a group at the end.
     const byProject = new Map();
     for (const i of issues) { const k = (i.fields.project || {}).key || '?'; if (!byProject.has(k)) byProject.set(k, []); byProject.get(k).push(i); }
@@ -86,16 +141,18 @@ function make(conf) {
       groups.push(...mine);
     }
     if (backlog.length) groups.push({ id: 'backlog', name: `Backlog · ${acc.project}`, statuses: [], items: backlog.map((i) => slim(i, (cfgs[acc.project] || {}).estimate)), backlog: true });
-    return { kind: 'jira', account: acc.email, site: acc.site, groups, count: issues.length };
+    return { kind: 'jira', account: acc.email, site: acc.site, show: 'mine', groups, count: issues.length };
   }
   async function jiraDetail(acc, key) {
     const c = jiraCreds(acc), est = (await boardConfig(c, key.split('-')[0]) || {}).estimate;
-    const f = 'summary,status,issuetype,priority,assignee,reporter,labels,description,comment,created,updated,parent,project' + (est ? `,${est}` : '');
+    const f = 'summary,status,issuetype,priority,assignee,reporter,labels,description,comment,created,updated,parent,project,attachment' + (est ? `,${est}` : '');
     const d = await jira(c, `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${f}`), x = d.fields;
     return { kind: 'jira', key, title: x.summary, url: `${acc.site}/browse/${key}`, status: (x.status || {}).name, type: (x.issuetype || {}).name,
       meta: [['Status', (x.status || {}).name], ['Type', (x.issuetype || {}).name], ['Priority', (x.priority || {}).name], ['Assignee', (x.assignee || {}).displayName],
         ['Reporter', (x.reporter || {}).displayName], ['Estimate', estimateText(x, est)], ['Parent', x.parent ? `${x.parent.key} ${(x.parent.fields || {}).summary || ''}` : null],
         ['Labels', (x.labels || []).join(', ')], ['Updated', x.updated]].filter((m) => m[1]),
+      // Image attachments are shown inline; Jira serves them only with the account's auth, so through /api/task-att.
+      attachments: (x.attachment || []).map((a) => ({ id: String(a.id), name: a.filename, mime: a.mimeType || '', size: a.size || 0, image: /^image\//.test(a.mimeType || '') })),
       body: adf(x.description), comments: ((x.comment || {}).comments || []).slice(-30).map((cm) => ({ author: (cm.author || {}).displayName, at: cm.created, body: adf(cm.body) })) };
   }
   // Moves an issue to a column: the transition that leads to one of the column's statuses.
@@ -105,6 +162,14 @@ function make(conf) {
     const tr = transitions.find((x) => statuses.includes(String((x.to || {}).id)));
     if (!tr) throw new Error(`No transition to that column for ${key}`);
     await jira(c, `/rest/api/3/issue/${key}/transitions`, { transition: { id: tr.id } });
+  }
+
+  // An attachment's bytes (Jira redirects to its media store with a signed URL).
+  async function jiraAttachment(acc, id) {
+    const c = jiraCreds(acc);
+    const r = await fetch(`${c.base}/rest/api/3/attachment/content/${encodeURIComponent(id)}`, { headers: { Authorization: c.auth }, signal: AbortSignal.timeout(30000) });
+    if (!r.ok) throw new Error(`Jira ${r.status}`);
+    return { type: r.headers.get('content-type') || 'application/octet-stream', buf: Buffer.from(await r.arrayBuffer()) };
   }
 
   // ---- Trello ----
@@ -164,7 +229,7 @@ function make(conf) {
     },
     async list(repoKey, { mine } = {}) {
       const s = source(repoKey);
-      if (s.kind === 'jira') return jiraList(jiraAcc(s.account));
+      if (s.kind === 'jira') return jiraList(jiraAcc(s.account), mine);
       if (s.kind === 'trello') return s.board ? trelloList(trelloAcc(s.account), s.board, mine) : { kind: 'trello', needBoard: true, account: s.account };
       return { kind: 'none' };
     },
@@ -178,11 +243,18 @@ function make(conf) {
       const s = source(repoKey);
       if (s.kind === 'trello') return trello(trelloCreds(trelloAcc(s.account)), `/cards/${id}`, { idList: groupId, pos: 'top' }, 'PUT');
       if (s.kind === 'jira') {
-        const l = await jiraList(jiraAcc(s.account)), g = l.groups.find((x) => x.id === groupId);
+        const acc = jiraAcc(s.account);
+        let g = (await jiraList(acc, false)).groups.find((x) => x.id === groupId);
+        if (!g) g = (await jiraList(acc, true)).groups.find((x) => x.id === groupId);
         if (!g || g.backlog) throw new Error('Unknown column');
         return jiraMove(jiraAcc(s.account), id, g.statuses);
       }
       throw new Error('No task source');
+    },
+    async attachment(repoKey, id) {
+      const s = source(repoKey);
+      if (s.kind !== 'jira' || !/^\d+$/.test(String(id))) throw new Error('No such attachment');
+      return jiraAttachment(jiraAcc(s.account), id);
     },
     // "PROJ-123 summary" for a branch's Jira key (MR titles), or null.
     async jiraSummary(repoKey, key) {
@@ -220,7 +292,8 @@ function adf(node) {
     case 'emoji': return (node.attrs || {}).text || '';
     case 'status': return `\`${(node.attrs || {}).text || ''}\``;
     case 'inlineCard': case 'blockCard': case 'embedCard': return (node.attrs || {}).url || '';
-    case 'mediaSingle': case 'mediaGroup': case 'media': case 'mediaInline': return '*[attachment, open in Jira]*';
+    case 'mediaSingle': case 'mediaGroup': return kids(node, '\n');
+    case 'media': case 'mediaInline': return `*[${(node.attrs || {}).alt || 'attachment'}, see Attachments]*`;
     default: return kids(node);
   }
 }

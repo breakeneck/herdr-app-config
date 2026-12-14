@@ -146,9 +146,9 @@ function renderTasks() {
   const el = $('#tbody'), r = tk.data; if (!el || !r) return;
   const src = wb.tasks || {};
   $('#tcount').textContent = r.ok && r.count != null ? String(r.count) : '';
-  const kind = r.kind || src.kind, label = kind === 'jira' ? 'Jira · ' + (r.account || '') : kind === 'trello' ? 'Trello · ' + (r.board || (src.board || {}).name || 'pick a board') : 'Not connected';
+  const kind = r.kind || src.kind, label = kind === 'jira' ? 'Jira · ' + (r.board || r.account || '') : kind === 'trello' ? 'Trello · ' + (r.board || (src.board || {}).name || 'pick a board') : 'Not connected';
   const head = `<div class="toolrow"><span class="sub">${esc(label)}</span>
-    ${kind === 'trello' && !r.needBoard ? `<button class="small${tk.mine ? ' on' : ''}" data-act="tmine">Mine</button>` : ''}
+    ${(kind === 'trello' && !r.needBoard) || (kind === 'jira' && r.canBoard) ? `<button class="small${tk.mine ? ' on' : ''}" data-act="tmine">Mine</button>` : ''}
     <button class="small" data-act="tsrc">Source</button><button class="small" data-act="treload">⟳</button></div>`;
   if (!r.ok) { el.innerHTML = head + `<div class="cnote bad">${esc(r.error || 'failed')}</div>`; bind(el); return; }
   if (r.kind === 'none' || src.kind === 'none') { el.innerHTML = head + '<div class="cnote">No task source for this repo. Pick Jira or a Trello board.</div>'; bind(el); return; }
@@ -163,6 +163,14 @@ function metaHtml(meta) { return `<div class="meta2">${meta.map(([k, v]) => `<di
 function commentsHtml(cs) {
   return cs.length ? `<div class="sec" style="padding-left:0">Comments · ${cs.length}</div>` + cs.map((c) => `<div class="cmt"><div class="cmeta"><b>${esc(c.author || '')}</b> ${esc(c.extra || '')} <span>${esc(ago(c.at))}</span></div>${md(c.body)}</div>`).join('') : '';
 }
+// Jira attachments: images inline (through the server, which has the auth), other files listed.
+function attachmentsHtml(list) {
+  if (!list.length) return '';
+  const src = (a) => `/api/task-att?project=${view.id}&id=${encodeURIComponent(a.id)}`;
+  return `<div class="sec" style="padding-left:0">Attachments · ${list.length}</div><div class="atts">` + list.map((a) => a.image
+    ? `<a href="${esc(src(a))}" target="_blank" rel="noopener"><img class="attimg" src="${esc(src(a))}" alt="${esc(a.name)}" loading="lazy"></a>`
+    : `<a class="attfile" href="${esc(src(a))}" target="_blank" rel="noopener">📎 ${esc(a.name)}</a>`).join('') + '</div>';
+}
 async function openTask(id) {
   const x = tk.data && tk.data.groups.flatMap((g) => g.items).find((i) => i.id === id);
   openSheet(x ? x.key : 'Task', '<div class="cnote">Loading…</div>');
@@ -173,7 +181,7 @@ async function openTask(id) {
   sheetBody(`<div class="pad"><h2>${esc(d.title)}</h2>${metaHtml(d.meta)}
     <div class="actions" style="padding:8px 0"><a class="btn" href="${esc(d.url)}" target="_blank" rel="noopener">Open in ${d.kind === 'jira' ? 'Jira' : 'Trello'}</a>
     ${groups.length ? `<select id="tmove"><option value="">Move to…</option>${groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select>` : ''}</div>
-    <div class="mdbody">${d.body ? md(d.body) : '<p class="sub">No description</p>'}</div>${commentsHtml(d.comments || [])}</div>`);
+    <div class="mdbody">${d.body ? md(d.body) : '<p class="sub">No description</p>'}</div>${attachmentsHtml(d.attachments || [])}${commentsHtml(d.comments || [])}</div>`);
   const mv = $('#tmove');
   if (mv) mv.onchange = async () => {
     if (!mv.value) return;
@@ -303,7 +311,7 @@ async function followMr(job) {
 let fb = { path: '~', hidden: false };
 try { fb.hidden = localStorage.getItem('hm-fb-hidden') === '1'; fb.path = localStorage.getItem('hm-fb-path') || '~'; } catch {}
 function addView() {
-  return `<header class="bar"><button class="icon" data-go="/">‹</button><h1>Add project</h1><button class="small" data-act="fbhidden" id="fbh">${fb.hidden ? 'Hide .dirs' : 'Show .dirs'}</button></header>
+  return `<header class="bar"><button class="icon" data-go="/">‹</button><h1>Add project</h1><button class="small" data-act="fbmkdir" title="New folder here">+ Folder</button><button class="small" data-act="fbhidden" id="fbh">${fb.hidden ? 'Hide .dirs' : 'Show .dirs'}</button></header>
   <div class="fbpath"><input type="text" id="fbin" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="~/dev/project"><button data-act="fbgo">Go</button></div>
   <div id="fblist"><div class="cnote">Loading…</div></div>
   <div class="fbfoot"><input type="text" id="fbname" placeholder="Name (the folder's by default)" autocomplete="off"><button class="primary" data-act="fbadd" id="fbadd">Add this folder</button><div class="sub" id="fbshown"></div></div>`;
@@ -403,6 +411,15 @@ const wbActs = {
   },
   fbgo() { fbGo($('#fbin').value.trim() || '~'); },
   fbinto(el) { fbGo(el.dataset.p); },
+  // A new folder inside the one shown, then into it (to add it as a project, or go deeper).
+  async fbmkdir() {
+    if (!fb.data) return;
+    const name = (prompt(`New folder in ${fb.data.shown}`) || '').trim();
+    if (!name) return;
+    const r = await api('/api/mkdir', { parent: fb.data.path, name });
+    if (!r.ok) return toast(r.error || 'Could not create the folder', 5000);
+    fbGo(r.path);
+  },
   fbhidden() { fb.hidden = !fb.hidden; try { localStorage.setItem('hm-fb-hidden', fb.hidden ? '1' : '0'); } catch {} $('#fbh').textContent = fb.hidden ? 'Hide .dirs' : 'Show .dirs'; if (fb.data) fbGo(fb.data.path); },
   async fbadd() {
     if (!fb.data) return;
