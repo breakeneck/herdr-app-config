@@ -27,11 +27,11 @@ import { nextCommand, exec, run, focused, theme, home, appHome, readTextFile, ch
 
 const DIR = () => `${home()}/.config/herdr-dictate`;
 const DEFAULTS = {
-  model: "gpt-4o-transcribe",
+  // Not gpt-4o-transcribe: on the same WAV it returns the whole text one time and drops the last phrase (what
+  // follows a pause) the next, with or without chunking. gpt-transcribe returned all of it 30 times of 30, faster.
+  model: "gpt-transcribe",
   language: "",
-  // gpt-4o-transcribe takes the whole file as one piece and sometimes drops what follows a pause
-  // (the second sentence of two); "auto": the server evens the loudness and cuts at pauses (VAD) first.
-  chunking: "auto",
+  chunking: "auto", // sent to gpt-4o* models only: the server cuts at pauses (VAD) first
   warm_minutes: 10, // the mic stays open (macOS's orange dot) this long after a recording; 0: closed right after
   preroll_ms: 600,
   tail_ms: 400,
