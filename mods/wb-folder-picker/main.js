@@ -26,7 +26,36 @@ export default class FolderPicker extends View {
     this.input = InputState.new({ placeholder: "a path, or one relative to this folder" });
     this.input.on("change", (_e, cx) => this.typing(cx));
     this.input.on("submit", (_e, cx) => this.submit(cx));
+    // New folder (the + button): a name field over the list; null error = none, making = mkdir is running.
+    this.naming = false; this.making = false; this.nameError = null;
+    this.nameInput = InputState.new({ placeholder: "new folder's name  ↵ to create" });
+    this.nameInput.on("submit", (_e, cx) => this.create(this.nameInput.value(), cx));
+    this.nameInput.on("change", (_e, cx) => { if (this.nameError) { this.nameError = null; cx.notify(); } });
     this.go(this.path, cx);
+  }
+
+  toggleNaming(cx) {
+    this.naming = !this.naming; this.nameError = null;
+    if (this.naming) { this.nameInput.set_value(""); this.nameInput.focus(); } else this.input.focus();
+    cx.notify();
+  }
+
+  // Makes a folder in the shown one (a/b makes both) and goes into it, so "Choose this folder" means the new one.
+  create(text, cx) {
+    const name = text.trim().replace(/\/+$/, "");
+    if (!name || this.making) return;
+    if (name.startsWith("/") || name.split("/").some((s) => !s || s === "." || s === "..")) { this.nameError = "Not a valid folder name"; cx.notify(); return; }
+    const dir = this.join(name), from = this.path;
+    this.making = true; this.nameError = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("sh", ["-c", 'if [ -e "$1" ]; then echo "Already exists" >&2; exit 1; fi; mkdir -p -- "$1"', "create", dir], { on: this.machine, timeout: 15000 });
+        if (r.code !== 0) throw new Error((r.stderr || "Couldn't create it").trim().slice(0, 200));
+        this.naming = false;
+        if (this.path === from) { this.typed++; this.go(dir, cx); } // unless they walked elsewhere meanwhile
+      } catch (e) { this.nameError = String(e.message ?? e); }
+      this.making = false; cx.notify();
+    });
   }
 
   // Lists dir; on success the shown folder becomes it. setInput: also the anchor and the field's text.
@@ -105,17 +134,29 @@ export default class FolderPicker extends View {
     return v_flex().size_full().p(12).gap(8).bg(t.background).text_color(t.foreground).text_size(13)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().font_semibold().child(`Choose a folder${this.machine ? ` on ${this.machine}` : ""}`))
+        .child(div().id("fp-new").w(22).h(22).flex().items_center().justify_center().rounded(5).cursor_pointer()
+          .text_color(this.naming ? t.accent : t.dim).hover((s) => s.bg(t.hover)).tooltip("New folder here")
+          .on_mouse_down("left", stop).on_click((_e, cx) => this.toggleNaming(cx))
+          .child(svg("mods/wb-folder-picker/icons/folder-plus.svg").size(13)))
         .child(div().id("fp-hidden").w(22).h(22).flex().items_center().justify_center().rounded(5).cursor_pointer()
           .text_color(showHidden() ? t.accent : t.dim).hover((s) => s.bg(t.hover)).tooltip(showHidden() ? "Hide hidden folders" : "Show hidden folders")
           .on_mouse_down("left", stop).on_click(() => setShared(HIDDEN, !showHidden()))
           .child(svg(`mods/wb-folder-picker/icons/${showHidden() ? "eye" : "eye-off"}.svg`).size(13)))
         .child(div().id("fp-close").w(22).h(22).flex().items_center().justify_center().rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => closeOverlay(props()?.overlay)).child(svg("mods/wb-folder-picker/icons/x.svg").size(12))))
       .child(Input.new(this.input).h(28).w_full().px(10).rounded(7).border_1().border_color(t.border).bg(t.chrome).text_size(12).text_color(t.foreground))
-      .child(v_flex().h(330).flex_none().overflow_y_scroll().gap(1)
+      .when(this.naming, (e) => e.child(h_flex().h(28).flex_none().gap(8).items_center()
+        .child(Input.new(this.nameInput).h(28).flex_1().px(10).rounded(7).border_1().border_color(this.nameError ? t.ansi1 : t.accent).bg(t.chrome).text_size(12).text_color(t.foreground))
+        .child(div().id("fp-create").h(28).px(12).flex().items_center().rounded(7).border_1().border_color(t.border).text_size(12).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stop).on_click((_e, cx) => this.create(this.nameInput.value(), cx)).child(this.making ? "Creating…" : "Create"))))
+      .child(v_flex().h(this.naming ? 294 : 330).flex_none().overflow_y_scroll().gap(1)
         .when(this.path !== "/", (e) => e.child(row("fp-up", "mods/wb-folder-picker/icons/chevron-left.svg", "../", (_e, cx) => this.go(up, cx), true)))
         .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).text_size(11.5).text_color(t.ansi1).child(this.error)))
+        .when(Boolean(this.nameError), (e) => e.child(div().px(10).py(6).text_size(11.5).text_color(t.ansi1).child(this.nameError)))
         .when(this.loading, (e) => e.child(div().px(10).py(6).text_size(11.5).text_color(t.dim).child("Loading…")))
-        .children(this.matches().map((d) => row(`fp-${d}`, "mods/wb-folder-picker/icons/folder.svg", d, (_e, cx) => this.go(this.join(d), cx)))))
+        .children(this.matches().map((d) => row(`fp-${d}`, "mods/wb-folder-picker/icons/folder.svg", d, (_e, cx) => this.go(this.join(d), cx))))
+        // A typed name that isn't there can be made on the spot.
+        .when(Boolean(this.filter) && !this.loading && !this.error && !this.dirs.includes(this.filter), (e) => e.child(
+          row("fp-make", "mods/wb-folder-picker/icons/folder-plus.svg", this.making ? "Creating…" : `Create folder “${this.filter}”`, (_e, cx) => this.create(this.filter, cx), true))))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.chosen()))
         .child(div().id("fp-cancel").h(30).px(14).flex().items_center().rounded(8).border_1().border_color(t.border).text_color(t.muted).text_size(12).cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => closeOverlay(props()?.overlay)).child("Cancel"))

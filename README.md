@@ -59,7 +59,7 @@ Saved only in the macOS Keychain through `security`, as generic passwords: servi
   - `diff-view` — side-by-side diff tab (old/new columns, per-side horizontal scroll, prev/next change navigation, `diff`/`file` whole-file modes)
   - `branch-picker` — branch dropdown anchored under the header chip (filter, grouped tree, recents, plain `git checkout`)
   - `remote-projects` — sidebar section of remote repos with show/hide toggle and a folder-picker dialog
-  - `folder-picker` — "Choose a folder" dialog that browses the target machine
+  - `folder-picker` — "Choose a folder" dialog that browses the target machine and can make a new folder there
   - `tabs-copy` — header: space tabs, branch chip, Files/Changes/Projects toggles
   - plus other `*-copy` clones of shipped mods we customized
 - `layouts/` — layouts (`workbench` is the packaged one, `remote` its predecessor)
