@@ -420,7 +420,7 @@ function termHead() {
   const sub = info ? info.ask || info.msg || info.title || '' : '';
   const f = modelFamily(info), html = `<span class="tl1">${esc([own, info ? progName(info) : ''].filter(Boolean).join(' · '))} ${modelTag(info)}${costTag(info && info.cost)} <span class="sub">${esc(tAddr)}</span></span>${sub ? `<span class="tl2">${esc(sub)}</span>` : ''}`;
   if (h.innerHTML !== html) h.innerHTML = html;
-  const ub = $('#kusage'); if (ub) ub.hidden = !(info && (info.app === 'claude-code' || info.model));
+  const ub = $('#kusage'); if (ub) ub.hidden = !(info && (info.app === 'claude-code' || info.model || isCodex(info)));
   ts.className = 'termscreen' + (info && info.root ? ' m-root' : f ? ' m-' + f : '');
 }
 function openTerm(addr) {
@@ -479,12 +479,13 @@ function openTerm(addr) {
   });
   term.onResize(({ cols, rows }) => tsend({ t: 'r', cols, rows }));
   document.querySelectorAll('.keys [data-k]').forEach((b) => (b.onpointerdown = (e) => { e.preventDefault(); tsend({ t: 'i', d: keyBytes(b.dataset.k) }); if (b.dataset.k === 'esc') setUsage(false); }));
-  // Usage: Claude Code's /usage panel; a second tap closes it with Esc.
+  // Usage: Claude Code's /usage panel; a second tap closes it with Esc. Codex gets /status instead
+  // (limits, model, tokens): a panel too, closed the same way.
   setUsage(false);
   $('#kusage').onpointerdown = (e) => {
     e.preventDefault();
     if (usageOn) { tsend({ t: 'i', d: KEYS.esc }); setUsage(false); return; }
-    tsend({ t: 'i', d: '/usage' }); setTimeout(() => tsend({ t: 'i', d: KEYS.enter }), 150); setUsage(true);
+    tsend({ t: 'i', d: isCodex(termInfo(tAddr)) ? '/status' : '/usage' }); setTimeout(() => tsend({ t: 'i', d: KEYS.enter }), 150); setUsage(true);
   };
   $('#sendbtn').onclick = sendTap;
   setupReplyBox($('#sendtxt'));
@@ -613,6 +614,7 @@ const KEYS = { esc: '\x1b', tab: '\t', ctrlc: '\x03', enter: '\r', up: '\x1b[A',
 // Arrows follow the terminal's cursor-key mode (DECCKM: ESC O A instead of ESC [ A), as a real keyboard does.
 const keyBytes = (k) => { const d = KEYS[k]; return (k === 'up' || k === 'down') && term && term.modes && term.modes.applicationCursorKeysMode ? '\x1bO' + d.slice(2) : d; };
 let usageOn = false;
+const isCodex = (info) => Boolean(info && (info.app === 'codex' || /(^|\/)codex$/.test(info.program || '')));
 function setUsage(v) { usageOn = v; const b = $('#kusage'); if (b) b.className = v ? 'on' : ''; }
 function setCtrl(v) { ctrl = v; const b = $('#kctrl'); if (b) b.className = v ? 'on' : ''; }
 function tsend(m) { if (tws && tws.readyState === 1) tws.send(JSON.stringify(m)); }

@@ -29,6 +29,14 @@ export function modelOf(address, app) {
   if (!claude) return "";
   return flag(fg) ?? flag(argv) ?? t.labels?.["herdr.model"] ?? defaultModel();
 }
+// Codex in this terminal: its own report, else the foreground process or what the terminal started with.
+export function isCodex(address, app) {
+  if (!address) return false;
+  const t = terminals().find((x) => x.address === address);
+  if (!t) return false;
+  const fg = t.foreground?.argv ?? [], argv = t.argv ?? [];
+  return app === "codex" || t.report?.app === "codex" || (fg.length ? fg : argv).some((a) => /(^|\/)codex$/.test(String(a)));
+}
 // A model's family: fable, opus, sonnet, haiku, other.
 export function family(model) {
   const m = String(model || "").toLowerCase();

@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, readTextFile, focused, notify } from "herdr";
-import { modelOf, family, modelColors, HIGHLIGHT, ROOT, rootOf } from "./model.js";
+import { modelOf, isCodex, family, modelColors, HIGHLIGHT, ROOT, rootOf } from "./model.js";
 import { agentInfo, usdWhole } from "./agentinfo.js";
 // Soft dependency: is mods/<name>/ installed? Cached per name, re-read at most once a minute (assumed present until the first read answers).
 const _soft = {};
@@ -237,21 +237,24 @@ export default class Tabs extends View {
       .on_click(() => { setShared("wb.layout.drag", null); setShared("wb.layout.edit", !editing); })
       .child(svg("mods/wb-tabs/icons/square-pen.svg").size(14)).child(editing ? "Done" : "Edit layout");
     // Usage: Claude Code's /usage panel in the focused Claude terminal (as the mobile's Usage key);
-    // a second click closes it with Esc. Shown only while a Claude terminal has the focus.
+    // a second click closes it with Esc. In a Codex terminal it types /status instead (limits, model,
+    // tokens): a panel too, closed the same way.
+    // Shown only while a Claude or Codex terminal has the focus.
     const fo = focused(), fp = panes().find(p => p.pane === fo?.pane);
-    const usageAt = fo?.terminal && modelOf(fo.terminal, fp?.app ?? fo.app) ? fo.terminal : null;
+    const usageCodex = Boolean(fo?.terminal && isCodex(fo.terminal, fp?.app ?? fo.app));
+    const usageAt = fo?.terminal && (usageCodex || modelOf(fo.terminal, fp?.app ?? fo.app)) ? fo.terminal : null;
     const usageOpen = Boolean(usageAt && this.usageOn[usageAt]);
     const usageButton = h_flex().id("usage").h(26).px(8).flex_none().items_center().rounded(6).text_size(12).font_semibold()
       .border(1).border_color(t.accent).bg(usageOpen ? t.accent : t.chrome).text_color(usageOpen ? t.accent_foreground : t.accent)
       .hover(s => s.bg(usageOpen ? t.accent : t.hover)).on_mouse_down("left", stop)
-      .tooltip(usageOpen ? "Close Claude's usage panel (Esc)" : "Claude usage: /usage in the focused terminal")
+      .tooltip(usageOpen ? `Close ${usageCodex ? "Codex's status" : "Claude's usage"} panel (Esc)` : usageCodex ? "Codex usage: /status in the focused terminal" : "Claude usage: /usage in the focused terminal")
       .on_click((_e, cx) => {
-        const addr = usageAt, open = this.usageOn[addr];
+        const addr = usageAt, codex = usageCodex, open = this.usageOn[addr];
         this.usageOn[addr] = !open; cx.notify();
         cx.spawn(async (cx) => {
           try {
             // Typed key by key: a pasted "/usage" (hc send) reaches Claude as a prompt, not a command.
-            for (const keys of open ? [["esc"]] : [["/", "u", "s", "a", "g", "e"], ["enter"]]) {
+            for (const keys of open ? [["esc"]] : [[...(codex ? "/status" : "/usage")], ["enter"]]) {
               const r = await exec("hc", ["keys", addr, ...keys]);
               if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `hc exited ${r.code}`);
             }
