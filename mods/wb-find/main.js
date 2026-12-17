@@ -139,20 +139,19 @@ export default class FindInFiles extends View {
     });
   }
 
-  // Into the Files viewer tab of the space (one per space, reused), at the match.
+  // Into a Files viewer tab at the match: the file's own tab if the space has it open, else a new one.
   open(i) {
     const r = this.results[i];
     if (!r) return;
     const space = spaces().find((s) => s.id === this.loc.space) ?? spaces().find((s) => s.active);
     const req = { view: true, space: space?.id ?? null, root: this.root, on: this.loc.on ?? null, path: r.path,
       line: r.line, col: Math.max(0, r.col) + 1, len: r.len, ts: Date.now() };
-    const ids = new Set((space?.tabs ?? []).map((t) => t.id));
-    const existing = panes().find((p) => p.mod === "wb-files" && ids.has(p.tab));
+    const open = shared("wb.view.tabs") ?? {}, vkey = `f:${req.on ?? ""}:${req.root}/${req.path}`;
+    const existing = (space?.tabs ?? []).find((t) => open[t.id] === vkey && panes().some((p) => p.tab === t.id && p.mod === "wb-files"));
     setShared(REQUEST, req);
-    const name = r.path.split("/").pop();
     closeOverlay(props()?.overlay);
-    if (existing) { run("tab.select", { id: existing.tab }); run("tab.rename", { id: existing.tab, name }); }
-    else run("tab.new", { name, mod: "wb-files", props: req, space: space?.id ?? undefined });
+    if (existing) run("tab.select", { id: existing.id });
+    else run("tab.new", { name: r.path.split("/").pop(), mod: "wb-files", props: req, space: space?.id ?? undefined });
   }
 
   async close() { this.preview?.release(); this.input?.release(); }

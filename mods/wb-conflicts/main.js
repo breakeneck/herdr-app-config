@@ -6,7 +6,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { props, closeOverlay, theme, readTextFile, spaces, panes, run, setShared } from "herdr";
+import { props, closeOverlay, theme, readTextFile, spaces, panes, run, shared, setShared } from "herdr";
 import { conflictState, takeSide, markResolved, continueOp, abortOp, conflictBlocks, hasMarkers, writeRepoFile } from "./gitsync.js";
 import { models, settingsFor, setUse, projectKey, runModel, describe, migrate } from "./ai.js";
 
@@ -17,12 +17,12 @@ const OP = { rebase: "Rebase", merge: "Merge", "cherry-pick": "Cherry-pick", rev
 function openInEditor(root, on, path) {
   const space = spaces().find((s) => s.active);
   const req = { view: true, space: space?.id ?? null, root, on: on ?? null, path, ts: Date.now() };
-  const ids = new Set((space?.tabs ?? []).map((t) => t.id));
-  const existing = panes().find((p) => p.mod === "wb-files" && ids.has(p.tab));
+  // A tab of its own, unless the space already shows this file (wb-files keeps tab id -> file in wb.view.tabs).
+  const open = shared("wb.view.tabs") ?? {}, vkey = `f:${req.on ?? ""}:${root}/${path}`;
+  const existing = (space?.tabs ?? []).find((t) => open[t.id] === vkey && panes().some((p) => p.tab === t.id && p.mod === "wb-files"));
   setShared("wb.files.request", req);
-  const name = path.split("/").pop();
-  if (existing) { run("tab.select", { id: existing.tab }); run("tab.rename", { id: existing.tab, name }); }
-  else run("tab.new", { name, mod: "wb-files", props: req, space: space?.id ?? undefined });
+  if (existing) run("tab.select", { id: existing.id });
+  else run("tab.new", { name: path.split("/").pop(), mod: "wb-files", props: req, space: space?.id ?? undefined });
 }
 
 export default class Conflicts extends View {

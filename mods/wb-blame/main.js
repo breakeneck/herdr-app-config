@@ -4,7 +4,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, theme, settings, exec, spaces, panes, run, setShared, notify } from "herdr";
+import { props, closeOverlay, theme, settings, exec, spaces, panes, run, shared, setShared, notify } from "herdr";
 
 const SEP = "\x1f";
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed" };
@@ -34,16 +34,16 @@ export default class BlameCommit extends View {
 
   dismiss() { closeOverlay(props()?.overlay); }
 
-  // That commit's change to one file, in the space's diff tab (as the Git log opens it).
+  // That commit's change to one file, in a diff tab of its own (as the Git log opens it).
   openFile(f) {
     const { root, on } = this.p, c = this.c;
     const space = spaces().find((s) => s.active);
     const req = { space: space?.id ?? null, root, on: on ?? null, path: f.path, commit: c.hash, status: f.status, fresh: false, ts: Date.now() };
-    const ids = new Set((space?.tabs ?? []).map((t) => t.id));
-    const existing = panes().find((p) => p.mod === "wb-diff" && ids.has(p.tab));
+    const open = shared("wb.view.tabs") ?? {}, vkey = `d:${req.on ?? ""}:${req.root}/${req.path}@${req.commit ?? req.against ?? ""}`;
+    const existing = (space?.tabs ?? []).find((t) => open[t.id] === vkey && panes().some((p) => p.tab === t.id && p.mod === "wb-diff"));
     setShared("wb.diff.request", req);
     const name = `${f.path.split("/").pop()} @ ${c.hash.slice(0, 7)}`;
-    if (existing) { run("tab.select", { id: existing.tab }); run("tab.rename", { id: existing.tab, name }); }
+    if (existing) run("tab.select", { id: existing.id });
     else run("tab.new", { name, mod: "wb-diff", props: req, space: space?.id ?? undefined });
     this.dismiss();
   }

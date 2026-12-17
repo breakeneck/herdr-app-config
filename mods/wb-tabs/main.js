@@ -1,5 +1,5 @@
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, agents, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, exec, appHome, readTextFile, focused, notify } from "herdr";
 import { modelOf, isCodex, family, modelColors, HIGHLIGHT, ROOT, rootOf } from "./model.js";
 import { agentInfo, usdWhole } from "./agentinfo.js";
@@ -54,6 +54,9 @@ const keyOf = (sp, ps) => JSON.stringify([sp?.machine ?? null, place(sp, ps)]);
 export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
+    // The tab strip scrolls sideways when the tabs don't fit: arrows at its ends page through them, and the
+    // active tab is always brought into view. Widths are measured (tab id -> px), the strip's too.
+    this.scroll = ScrollHandle.new(); this.tabW = {}; this.stripW = 0; this.revealed = null;
     this.usageOn = {}; // terminal address -> /usage panel open there (the Usage button's second click closes it)
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
     this.git = {}; // keyOf -> { branch, ahead, behind }, null: not a repo
@@ -179,6 +182,7 @@ export default class Tabs extends View {
       // Short: "Claude Code · Opus" is "Claude · Opus" on a tab.
       const shown_name = (root ? tag_free.replace(/\s*·\s*root$/i, "") || tag_free : tag_free).replace(/^Claude Code\b/, "Claude");
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
+        .on_size_change((size, cx) => { const w = size.width / (settings().zoom || 1); if (Math.abs((this.tabW[c.id] ?? 0) - w) > 0.5) { this.tabW[c.id] = w; cx.notify(); } })
         // The active tab is the one that stands out: a white card (the terminals' background) with an
         // accent outline, a soft shadow and bold text; the others stay flat on the bar. Fable only adds its tag.
         .border(1).border_color(c.active ? t.accent : t.chrome).bg(c.active ? t.background : t.chrome).text_color(c.active ? t.foreground : t.muted)
@@ -272,6 +276,24 @@ export default class Tabs extends View {
         run("layout.show", { id: "sidebar" });
         if ((sidebar?.size?.px ?? Infinity) < 160) run("layout.resize", { id: "sidebar", px: shared("sidebar.width") ?? 268 });
       }).child(svg("mods/wb-chrome/sidebar.svg").size(15));
+    // Tabs that don't fit: ‹ › page the strip by a few tabs (a tab cut by the edge counts as hidden).
+    const GAP = 3, edges = []; let x = 0;
+    for (const c of shown) { const w = this.tabW[c.id] ?? 120; edges.push([x, x + w]); x += w + GAP; }
+    const overflow = this.stripW > 0 && shown.length > 1 && x - GAP > this.stripW + 1;
+    const activeAt = shown.findIndex(c => c.active), revealKey = `${space?.id}|${shown[activeAt]?.id}|${shown.length}`;
+    if (activeAt >= 0 && this.revealed !== revealKey) { this.revealed = revealKey; this.scroll.scroll_to_item(activeAt); }
+    const page = (dir) => {
+      const off = this.scroll.offset().x, end = off + this.stripW;
+      let idx;
+      if (dir > 0) { idx = edges.findIndex(([, r]) => r > end + 1); idx = idx < 0 ? shown.length - 1 : Math.min(shown.length - 1, idx + 2); }
+      else { idx = -1; edges.forEach(([l], k) => { if (l < off - 1) idx = k; }); idx = Math.max(0, idx - 2); }
+      this.scroll.scroll_to_item(idx);
+    };
+    const arrow = (dir) => div().id(dir > 0 ? "tabs-right" : "tabs-left").w(22).h(26).flex_none().flex().items_center().justify_center().rounded(6)
+      .border(1).border_color(t.border).bg(t.raised).text_color(t.muted).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(dir > 0 ? "More tabs to the right" : "More tabs to the left")
+      .on_mouse_down("left", stop).on_click((_e, cx) => { page(dir); cx.notify(); })
+      .child(svg(`mods/wb-tabs/icons/chevron-${dir > 0 ? "right" : "left"}.svg`).size(13));
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .when(Boolean(sidebar?.hidden), el => el.child(sidebarButton))
       .on_mouse_up("left", () => { this.pressed = null; })
@@ -288,7 +310,11 @@ export default class Tabs extends View {
                 .when(Boolean(g.ahead || g.behind), el => el.child(
                   div().text_size(11).text_color(t.dim).child(`${g.ahead ? `↑${g.ahead}` : ""}${g.behind ? ` ↓${g.behind}` : ""}`))),
             ))
-      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
+      .when(overflow, el => el.child(arrow(-1)))
+      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scroll().track_scroll(this.scroll)
+        .on_size_change((size, cx) => { const w = size.width / (settings().zoom || 1); if (Math.abs(this.stripW - w) > 0.5) { this.stripW = w; cx.notify(); } })
+        .children(shown.map(item)))
+      .when(overflow, el => el.child(arrow(1)))
       .when(Boolean(usageAt), el => el.child(usageButton))
       .child(button("tab-new", "+", () => openOverlay({ mod: "wb-new-menu", kind: "popup", width: 250, height: 512 })))
       .children(PANELS.flatMap(([mod, label, icon]) => {

@@ -73,9 +73,28 @@ function base64(text) {
   return out.join("");
 }
 
-// A clicked file opens in the main area as a tab (one viewer tab per space, reused: a new click sends it
-// a request through shared state, like the diff tab). The viewer is this mod with props.view.
-const REQUEST = "wb.files.request";
+// A clicked file opens in the main area as a tab of its own; a file already open in the space is gone to
+// instead (its tab is found in TABS: tab id -> what it shows, written by each viewer when it starts).
+// A request through shared state reaches that tab: it jumps to the request's line. The viewer is this mod with props.view.
+const REQUEST = "wb.files.request", TABS = "wb.view.tabs";
+const viewKey = (r) => `f:${r.on ?? ""}:${r.root}/${r.path}`;
+// Writes this copy's tab into TABS. A copy can't ask which tab it is in (at init the tab shown is still the one
+// before it), so it claims the pane of this mod nobody has claimed yet: the shown tab's, else the only one.
+// Asked on render until it has one; entries of tabs that are gone or show something else are dropped.
+function claim(view, cx, mod, key) {
+  if (view.claimed || view.claiming || checking()) return;
+  view.claiming = true;
+  cx.spawn(async () => {
+    view.claiming = false;
+    const map = shared(TABS) ?? {}, all = panes(), next = {};
+    for (const [k, v] of Object.entries(map)) if (all.some((p) => p.tab === k && p.mod === (v[0] === "f" ? "wb-files" : "wb-diff"))) next[k] = v;
+    const free = all.filter((p) => p.mod === mod && !(p.tab in next));
+    const active = spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id;
+    const tab = free.find((p) => p.tab === active)?.tab ?? (free.length === 1 ? free[0].tab : null);
+    if (!tab) return;
+    next[tab] = key; view.claimed = tab; setShared(TABS, next);
+  });
+}
 // The panel's own clipboard ({ on, paths: absolute, sys: the local copies on the system clipboard, or null
 // while they're made }) and menu actions sent from the popup ({ action, ts, ... }).
 const CLIP = "wb.files.clip", ACTION = "wb.files.action";
@@ -88,12 +107,11 @@ const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.le
 function openInMain(root, on, path) {
   const space = spaces().find((s) => s.active);
   const req = { view: true, space: space?.id ?? null, root, on: on ?? null, path, ts: Date.now() };
-  const ids = new Set((space?.tabs ?? []).map((t) => t.id));
-  const existing = panes().find((p) => p.mod === "wb-files" && ids.has(p.tab));
+  const open = shared(TABS) ?? {}, vkey = viewKey(req);
+  const existing = (space?.tabs ?? []).find((t) => open[t.id] === vkey && panes().some((p) => p.tab === t.id && p.mod === "wb-files"));
   setShared(REQUEST, req);
-  const name = path.split("/").pop();
-  if (existing) { run("tab.select", { id: existing.tab }); run("tab.rename", { id: existing.tab, name }); }
-  else run("tab.new", { name, mod: "wb-files", props: req, space: space?.id ?? undefined });
+  if (existing) run("tab.select", { id: existing.id });
+  else run("tab.new", { name: path.split("/").pop(), mod: "wb-files", props: req, space: space?.id ?? undefined });
 }
 
 // The New file / New folder popup (this mod with props.create), in `dir` (relative to root, "" = root).
@@ -617,15 +635,15 @@ export default class Files extends View {
       .child(btn("find-close", "✕", "Close (Esc)", (cx) => this.closeFind(cx)));
   }
 
-  // The viewer tab: the requested file, full size and editable; a newer request for this space replaces
-  // it (unsaved edits are saved first, like the IDE switching files).
+  // The viewer tab: its file, full size and editable. A newer request for the same file (Find in Files on a
+  // file already open) jumps to its line; other files open in tabs of their own.
   viewerView(cx) {
     const r = shared(REQUEST), t = theme();
+    claim(this, cx, "wb-files", viewKey(this.req));
     if (this.annotate && (shared("wb.blame.close") ?? 0) > this.annSince) { this.annotate = false; this.ann = null; }
-    if (r && r.ts > (this.req.ts ?? 0) && (r.space == null || r.space === this.req.space) && !this.switching) {
-      const go = () => { this.req = r; this.root = r.root; this.on = r.on; this.show(r.path, cx, r.line ? { line: r.line, col: r.col, len: r.len } : null); };
-      if (this.dirty) { this.switching = true; cx.spawn(async (cx) => { await this.save(); this.switching = false; go(); cx.notify(); }); }
-      else go();
+    if (r && r.ts > (this.req.ts ?? 0) && viewKey(r) === viewKey(this.req)) {
+      this.req = r;
+      if (r.line && this.code) cx.spawn(async (cx) => { if (this.code) { this.selectAt({ line: r.line, col: r.col, len: r.len }, cx); cx.notify(); } });
     }
     const saveNow = (cx) => cx.spawn(async (cx) => { cx.notify(); await this.save(); cx.notify(); });
     return v_flex().id("viewer").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
@@ -653,7 +671,7 @@ export default class Files extends View {
           .hover((h) => h.bg(t.hover)).tooltip(this.annotate ? "Close annotations, back to the editor" : `Annotate with Git Blame: who changed each line and when${this.dirty ? " (of the saved file)" : ""}`)
           .on_click((_e, cx) => this.toggleAnnotate(cx)).child("Blame"))))
       .when(this.findOpen && Boolean(this.code) && !this.annotate, (e) => e.child(this.findBar(t)))
-      .child(this.annotate ? this.annotatedView(t) : this.code ? Editor.new(this.code).flex_1().min_h(0) : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…"));
+      .child(this.annotate ? this.annotatedView(t) : this.code ? Editor.new(this.code).flex_1().min_h(0).mode("always") : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…"));
   }
 
   render(cx) {

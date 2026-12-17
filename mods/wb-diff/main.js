@@ -1,13 +1,34 @@
 // PhpStorm-style side-by-side diff, opened as a tab in the main area when a changed
 // file is clicked in the Changes panel. The panel sends { root, on, path, against,
-// fresh } through props (first open) and shared("wb.diff.request") (later files), so one
-// diff tab serves the space and just swaps its file. Prev/next jump between hunks.
+// fresh } through props: every file's diff is a tab of its own. Each copy writes what it shows
+// to shared("wb.view.tabs") (tab id -> key), so a click on a file already open goes to its tab;
+// shared("wb.diff.request") for that same file reloads it. Prev/next jump between hunks.
 // Both sides share one vertical scroll; each side scrolls sideways on its own.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { highlight, languageFor } from "./highlight.js";
-import { props, shared, setShared, spaces, panes, theme, settings, exec, readTextFile, run, openOverlay, closeOverlay } from "herdr";
+import { props, shared, setShared, spaces, panes, theme, settings, exec, readTextFile, run, openOverlay, closeOverlay, checking } from "herdr";
+
+const TABS = "wb.view.tabs";
+// Writes this copy's tab into TABS. A copy can't ask which tab it is in (at init the tab shown is still the one
+// before it), so it claims the pane of this mod nobody has claimed yet: the shown tab's, else the only one.
+// Asked on render until it has one; entries of tabs that are gone or show something else are dropped.
+function claim(view, cx, mod, key) {
+  if (view.claimed || view.claiming || checking()) return;
+  view.claiming = true;
+  cx.spawn(async () => {
+    view.claiming = false;
+    const map = shared(TABS) ?? {}, all = panes(), next = {};
+    for (const [k, v] of Object.entries(map)) if (all.some((p) => p.tab === k && p.mod === (v[0] === "f" ? "wb-files" : "wb-diff"))) next[k] = v;
+    const free = all.filter((p) => p.mod === mod && !(p.tab in next));
+    const active = spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id;
+    const tab = free.find((p) => p.tab === active)?.tab ?? (free.length === 1 ? free[0].tab : null);
+    if (!tab) return;
+    next[tab] = key; view.claimed = tab; setShared(TABS, next);
+  });
+}
+const viewKey = (r) => `d:${r.on ?? ""}:${r.root}/${r.path}@${r.commit ?? r.against ?? ""}`;
 import { blame, label, tooltip, tint as ageTint, openCommit, BLAME_W } from "./blame.js";
 
 // Annotate with Git Blame: right-click the line numbers. On for every diff tab until turned off the same way.
@@ -173,6 +194,7 @@ export default class DiffView extends View {
   // The tab holding this diff, looked up when needed: the id kept at start can be gone or wrong.
   ownTab() {
     const mine = panes().filter((p) => p.mod === "wb-diff");
+    if (this.claimed && mine.some((p) => p.tab === this.claimed)) return this.claimed;
     if (mine.some((p) => p.tab === this.tab)) return this.tab;
     const inSpace = new Set(spaces().find((s) => s.id === this.space)?.tabs.map((t) => t.id) ?? []);
     return mine.find((p) => p.focused)?.tab ?? mine.find((p) => inSpace.has(p.tab))?.tab ?? null;
@@ -214,16 +236,21 @@ export default class DiffView extends View {
     if (props()?.gutterMenu) return this.gutterMenuView();
     const t = theme();
     const req = shared("wb.diff.request");
+    if (this.req) claim(this, cx, "wb-diff", viewKey(this.req));
     if (blameOn() && this.req && !this.loading) this.loadBlame(this.req, cx);
     const bw = blameOn() ? BLAME_W + 10 : 0;
-    // Requests are per space: another space's Changes panel doesn't swap this tab's file.
-    if (req && req.ts !== this.applied && (!req.space || req.space === this.space)) { this.applied = req.ts; this.req = req; this.load(req, cx); }
+    // A newer request for this tab's own file (clicked again in Changes): reload it. Other files have their own tabs.
+    if (req && this.req && req.ts > this.applied && viewKey(req) === viewKey(this.req)) { this.applied = req.ts; this.req = req; this.load(req, cx); }
     const r = this.req;
     const z = settings().zoom || 1, H = this.viewH || 400, total = this.rows.length * ROW, max = Math.max(0, total - H);
     const off = Math.min(this.scrollY, max);
     const first = Math.floor(off / ROW), last = Math.min(this.rows.length, Math.ceil((off + H) / ROW));
-    const thumb = max ? Math.max(24, H * H / total) : 0, thumbTop = max ? off / max * (H - thumb) : 0;
+    const thumb = max ? Math.max(32, H * H / total) : 0, thumbTop = max ? off / max * (H - thumb) : 0;
+    const BAR = 12; // the vertical scrollbar's lane: always shown while the diff is longer than the view
     const scroll = (to) => { this.scrollY = Math.max(0, Math.min(max, to)); };
+    // Where the changes are, on the scrollbar's lane (whole-file mode: each change run; hunks otherwise).
+    const marks = total ? (this.mode === "file" ? this.runs : this.hunks.map((h, k) => [h, this.hunks[k + 1] ?? this.rows.length])).slice(0, 400)
+      .map(([a, b]) => [a * ROW / total * H, Math.max(2, (this.mode === "file" ? (b - a) * ROW / total * H : 2))]) : [];
     const nav = (id, icon, tip, dir) => div().id(id).w(26).h(26).flex_none().flex().items_center().justify_center().rounded(6)
       .border_1().border_color(t.border).text_color(this.hunks.length ? t.muted : t.dim).tooltip(tip)
       .when(this.hunks.length, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
@@ -265,12 +292,16 @@ export default class DiffView extends View {
           if (Math.abs(ev.delta.y) < Math.abs(ev.delta.x)) return;
           scroll(off - ev.delta.y / z); cx.stop_propagation(); cx.notify();
         })
-        .when(this.rows.length > 0, (e) => e.child(h_flex().size_full()
+        .when(this.rows.length > 0, (e) => e.child(h_flex().size_full().when(thumb > 0, (h) => h.pr(BAR))
           .child(column("left", this.leftW + bw))
           .child(div().w(1).h_full().flex_none().bg(t.border))
           .child(column("right", this.rightW + bw))))
         .when(!this.rows.length, (e) => e.child(div().p(12).text_color(t.dim).child(this.error || (this.loading ? "Loading diff…" : r ? "No text changes" : "Open a changed file from the Changes panel"))))
-        .when(thumb > 0, (e) => e.child(div().id("diff-thumb").absolute().right(2).top(thumbTop).w(6).h(thumb).rounded(3).bg(t.border).hover((s) => s.bg(t.input))
-          .on_mouse_down("left", (ev, cx) => { this.thumbDrag = { y: ev.position.y, off }; cx.stop_propagation(); }))));
+        // The scrollbar: a lane down the right edge (a click on it jumps there), change marks on it, and the thumb.
+        .when(thumb > 0, (e) => e.child(div().id("diff-track").absolute().right(0).top(0).w(BAR).h_full().bg(t.chrome).border_l(1).border_color(t.border)
+          .on_mouse_down("left", (ev, cx) => { scroll((ev.local_position?.y ?? ev.position.y) / z / H * total - H / 2); cx.stop_propagation(); cx.notify(); })
+          .children(marks.map(([top, h], k) => div().absolute().left(1).right(0).top(top).h(h).bg(t.accent + "99")))))
+        .when(thumb > 0, (e) => e.child(div().id("diff-thumb").absolute().right(2).top(thumbTop).w(BAR - 4).h(thumb).rounded(4).bg(this.thumbDrag ? t.muted : t.dim).hover((s) => s.bg(t.muted)).cursor_pointer()
+          .on_mouse_down("left", (ev, cx) => { this.thumbDrag = { y: ev.position.y, off }; cx.stop_propagation(); cx.notify(); }))));
   }
 }

@@ -352,7 +352,8 @@ export default class Changes extends View {
   }
 
   // A clicked file opens its PhpStorm-style side-by-side diff wide in the main area, as a tab.
-  // One diff tab per space: clicking another file sends it a new request through shared state.
+  // Each file's diff is a tab of its own; a diff already open in the space is gone to and reloaded
+  // (wb-diff keeps tab id -> what it shows in wb.view.tabs, and takes the request for its own file).
   async openMain(path) {
     if (!this.root) return;
     if (!installed("wb-diff") && !(await installed("wb-diff", true))) { notify({ title: "Install wb-diff to see diffs", body: path, level: "info" }); return; }
@@ -360,11 +361,11 @@ export default class Changes extends View {
     const space = spaces().find((s) => s.active);
     // `space`: each space's diff tab takes only its own space's requests.
     const req = { space: space?.id ?? null, root: this.root, on: this.on ?? null, path, against: this.against ?? null, status: file?.status ?? "M", fresh: Boolean(file?.fresh), ts: Date.now() };
-    const ids = new Set((space?.tabs ?? []).map((t) => t.id));
-    const existing = panes().find((p) => p.mod === "wb-diff" && ids.has(p.tab));
+    const open = shared("wb.view.tabs") ?? {}, vkey = `d:${req.on ?? ""}:${req.root}/${req.path}@${req.commit ?? req.against ?? ""}`;
+    const existing = (space?.tabs ?? []).find((t) => open[t.id] === vkey && panes().some((p) => p.tab === t.id && p.mod === "wb-diff"));
     setShared("wb.diff.request", req);
     // The tab is named after the file it shows.
-    if (existing) { run("tab.select", { id: existing.tab }); run("tab.rename", { id: existing.tab, name: path.split("/").pop() }); }
+    if (existing) run("tab.select", { id: existing.id });
     else run("tab.new", { name: path.split("/").pop(), mod: "wb-diff", props: req, space: space?.id ?? undefined });
   }
 

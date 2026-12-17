@@ -253,17 +253,17 @@ export class Log {
     cx.notify();
   }
 
-  // A file of a commit: that commit's change, in the main area's diff tab (one per space).
+  // A file of a commit: that commit's change, in a diff tab of its own in the main area.
   async openFile(c, f) {
     const { on, root } = this.where(this.cur);
     if (!installed("wb-diff") && !(await installed("wb-diff", true))) { this.openCommitWeb(c, on, root); return; }
     const space = spaces().find((s) => s.active);
     const req = { space: space?.id ?? null, root, on, path: f.path, commit: c.hash, status: f.status, fresh: false, ts: Date.now() };
-    const ids = new Set((space?.tabs ?? []).map((t) => t.id));
-    const existing = panes().find((p) => p.mod === "wb-diff" && ids.has(p.tab));
+    const open = shared("wb.view.tabs") ?? {}, vkey = `d:${req.on ?? ""}:${req.root}/${req.path}@${req.commit ?? req.against ?? ""}`;
+    const existing = (space?.tabs ?? []).find((t) => open[t.id] === vkey && panes().some((p) => p.tab === t.id && p.mod === "wb-diff"));
     setShared("wb.diff.request", req);
     const name = `${f.path.split("/").pop()} @ ${c.short}`;
-    if (existing) { run("tab.select", { id: existing.tab }); run("tab.rename", { id: existing.tab, name }); }
+    if (existing) run("tab.select", { id: existing.id });
     else run("tab.new", { name, mod: "wb-diff", props: req, space: space?.id ?? undefined });
   }
 
