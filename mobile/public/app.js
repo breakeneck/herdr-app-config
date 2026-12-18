@@ -52,7 +52,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && ws
 const spaceById = (id) => state.spaces.find((s) => s.id === id);
 const dot = (s, open) => `<span class="dot ${s || (open ? 'open' : '')}"></span>`;
 // Unread: an agent finished while nobody looked (status "done"); opening its terminal reads it.
-// Dollars a Claude session has cost so far, whole (spec ../specs/agent-costs.md); hidden below $0.50.
+// Dollars a Claude or Codex session has cost so far, whole (spec ../specs/agent-costs.md); hidden below $0.50.
 // One name for a tab or terminal on every screen: the desktop's "Claude Code · Home · Fable" reads "Claude · Home",
 // the model goes in the tag after it; a program reads as on the desktop ("Claude", not "claude-code").
 const shortName = (name, x) => {
@@ -76,13 +76,13 @@ function pageTitle() {
   let t = '';
   if (view.kind === 'p') t = (state.projects[+view.id] || {}).name;
   else if (view.kind === 'o') { const s = spaceById(view.id); t = s && (s.name || short(s.folder)); }
-  else if (view.kind === 't') { const x = termInfo(view.id); t = [ownerName(view.id), x ? progName(x) : view.id].filter(Boolean).join(' · '); }
+  else if (view.kind === 't') { const x = termInfo(view.id); t = (x && x.cost >= 0.5 ? `$${Math.round(x.cost)} ` : '') + [ownerName(view.id), x ? progName(x) : view.id].filter(Boolean).join(' · '); } // what it cost first, then the project
   else if (view.kind === 'add') t = 'Add project';
   const n = unreadList().length; // agents waiting for you or finished unseen, as the desktop's dock badge
   t = (n ? `(${n}) ` : '') + (t ? t + ' · Herdr' : 'Herdr');
   if (document.title !== t) document.title = t;
 }
-const costTag = (c) => c >= 0.5 ? `<span class="cost" title="Spent in this Claude session (API prices)">$${Math.round(c)}</span>` : '';
+const costTag = (c, first) => c >= 0.5 ? `<span class="cost${first ? ' first' : ''}" title="Spent in this session (API prices)">$${Math.round(c)}</span>` : '';
 const udot = (n) => n > 0 ? `<span class="udot" title="${n} unread result${n > 1 ? 's' : ''}"></span>` : '';
 const gitLine = (g) => g ? `<span class="git"><b>${esc(g.branch)}</b>${g.ahead ? ` ↑${g.ahead}` : ''}${g.behind ? ` ↓${g.behind}` : ''}${g.dirty ? ' <span class="dirty">●</span>' : ''}</span>` : '';
 
@@ -181,14 +181,15 @@ function project() {
   const sp = p.spaces.map(spaceById).filter(Boolean);
   return `<header class="bar"><button class="icon" data-go="/">‹</button><h1>${esc(p.name)}</h1><button class="icon" data-act="reload" aria-label="Refresh" title="Refresh">⟳</button></header>
   ${fold('branch', `${I_BRANCH}<span class="ft" id="pgit">${gitLine(p.git) || 'Branch'}</span>`, '<div id="branches" class="fbody">Loading...</div>')}
-  <div class="actions"><button class="primary" data-act="new" data-kind="claude">+ Claude</button><button class="fablebtn" data-act="new" data-kind="fable">+ Fable</button><button class="sonnetbtn" data-act="new" data-kind="sonnet">+ Sonnet</button><button data-act="new" data-kind="shell">+ Shell</button><button class="rootbtn" data-act="new" data-kind="sclaude">+ Claude · root</button></div>
+  <div class="actions"><button class="primary" data-act="new" data-kind="claude">+ Claude</button><button class="fablebtn" data-act="new" data-kind="fable">+ Fable</button><button class="sonnetbtn" data-act="new" data-kind="sonnet">+ Sonnet</button><button data-act="new" data-kind="codex">+ Codex</button><button data-act="new" data-kind="shell">+ Shell</button><button class="rootbtn" data-act="new" data-kind="sclaude">+ Claude · root</button></div>
   <div id="tabs">${p.open ? tabsHtml(sp) : '<div class="empty">No open space. The buttons create one.</div>'}</div>
   ${fold('changes', '<span class="ft">Changes</span><span class="pill" id="ccount"></span>',
     `<div id="changes"><div id="callrow"></div><div id="clist"><div class="cnote">Loading changes…</div></div>
     ${commitBox()}</div>`)}
   ${fold('tasks', '<span class="ft">Tasks</span><span class="pill" id="tcount"></span>', '<div id="tbody"></div>')}
   ${fold('prs', `<span class="ft">${'Pull requests'}</span><span class="pill" id="prcount"></span>`, '<div id="prbody"></div>')}
-  ${fold('ai', '<span class="ft">AI models</span>', '<div id="aibody" class="fbody"></div>')}`;
+  ${fold('ai', '<span class="ft">AI models</span>', '<div id="aibody" class="fbody"></div>')}
+  <div class="spacex"><button class="plain" data-act="rmproject">Remove from list</button></div>`;
 }
 // The commit box, the same on the phone and in the wide panel. Like wb-changes: Push pushes the branch (↑N = commits
 // not pushed yet), ▾ switches the Commit button between Commit and Commit & Push (remembered).
@@ -337,6 +338,14 @@ const acts = {
     for (const s of sp) { const r = await api('/api/close-space', { spaceId: s.id }); if (!r.ok) err = r.error || 'error'; }
     toast(err ? 'Close failed: ' + err : 'Closed', err ? 6000 : 1500);
   },
+  // Off the phone's list only: the folder, its open spaces and the desktop's list stay as they are.
+  async rmproject() {
+    const p = state.projects[+view.id]; if (!p) return;
+    if (!confirm(`Remove ${p.name} from this list? Nothing is deleted${p.open ? '; its open space moves to Other spaces' : ''}. Add project brings it back.`)) return;
+    const r = await api('/api/projects/remove', { project: p.idx, path: p.path });
+    toast(r.ok ? 'Removed' : 'Remove failed: ' + (r.error || 'error'), r.ok ? 1500 : 6000);
+    if (r.ok) location.hash = '/';
+  },
   async new(el) {
     if (el.disabled) return;
     el.disabled = true;
@@ -418,7 +427,7 @@ function termHead() {
   pageTitle();
   // Second line: what you last asked it (Claude), else the agent's status message, else the terminal title.
   const sub = info ? info.ask || info.msg || info.title || '' : '';
-  const f = modelFamily(info), html = `<span class="tl1">${esc([own, info ? progName(info) : ''].filter(Boolean).join(' · '))} ${modelTag(info)}${costTag(info && info.cost)} <span class="sub">${esc(tAddr)}</span></span>${sub ? `<span class="tl2">${esc(sub)}</span>` : ''}`;
+  const f = modelFamily(info), html = `<span class="tl1">${costTag(info && info.cost, true)}${esc([own, info ? progName(info) : ''].filter(Boolean).join(' · '))} ${modelTag(info)} <span class="sub">${esc(tAddr)}</span></span>${sub ? `<span class="tl2">${esc(sub)}</span>` : ''}`;
   if (h.innerHTML !== html) h.innerHTML = html;
   const ub = $('#kusage'); if (ub) ub.hidden = !(info && (info.app === 'claude-code' || info.model || isCodex(info)));
   ts.className = 'termscreen' + (info && info.root ? ' m-root' : f ? ' m-' + f : '');
@@ -447,12 +456,18 @@ function openTerm(addr) {
   const isAlt = () => { try { return term.buffer.active.type === 'alternate'; } catch { return false; } };
   // capture phase: xterm's own touch handlers may stopPropagation before bubbling
   // A long press (finger held still) opens the select view instead, with the word under the finger selected.
-  let lpT = null, lpX = 0, lpY = 0;
+  // `drag`: the touch began on the terminal. A redraw (Codex repaints its rows on every scroll step) takes the
+  // touched element out of the page; the rest of that touch's events then fire on the detached element only and
+  // never reach #xt. So the touched element itself gets the move/end listeners too (`e.hmSeen`: handled once).
+  let lpT = null, lpX = 0, lpY = 0, drag = false;
   const lpStop = () => { clearTimeout(lpT); lpT = null; };
   scr.addEventListener('touchstart', (e) => {
     lpStop();
-    if (!inTerm(e) || e.touches.length !== 1) return;
+    drag = inTerm(e) && e.touches.length === 1;
+    if (!drag) return;
     ty = lpY = e.touches[0].clientY; lpX = e.touches[0].clientX;
+    const el = e.target, off = () => { lpStop(); el.removeEventListener('touchmove', onMove); el.removeEventListener('touchend', off); el.removeEventListener('touchcancel', off); };
+    el.addEventListener('touchmove', onMove, { passive: true }); el.addEventListener('touchend', off, { passive: true }); el.addEventListener('touchcancel', off, { passive: true });
     lpT = setTimeout(() => { lpT = null; selView(true, lpX, lpY); }, 500);
   }, { passive: true, capture: true });
   // Two fingers: pinch to change the font size.
@@ -463,14 +478,16 @@ function openTerm(addr) {
   scr.addEventListener('touchend', (e) => { if (e.touches.length < 2) pinch0 = 0; }, { passive: true, capture: true });
   scr.addEventListener('touchend', lpStop, { passive: true, capture: true });
   scr.addEventListener('touchcancel', lpStop, { passive: true, capture: true });
-  scr.addEventListener('touchmove', (e) => {
+  const onMove = (e) => {
+    if (e.hmSeen) return; e.hmSeen = true;
     if (lpT && (e.touches.length !== 1 || Math.hypot(e.touches[0].clientX - lpX, e.touches[0].clientY - lpY) > 10)) lpStop();
-    if (!inTerm(e) || e.touches.length !== 1 || !term) return;
+    if (!drag || e.touches.length !== 1 || !term) return;
     const y = e.touches[0].clientY, dy = y - ty; ty = y;
     if (!dy) return;
-    if (isAlt()) vp().dispatchEvent(new WheelEvent('wheel', { deltaY: -dy, bubbles: true, cancelable: true }));
+    if (isAlt()) vp().dispatchEvent(new WheelEvent('wheel', { deltaY: -dy, clientX: e.touches[0].clientX, clientY: y, bubbles: true, cancelable: true }));
     else term.scrollLines(Math.trunc(-dy / ((scr.clientHeight || term.rows * 16) / Math.max(1, term.rows))));
-  }, { passive: true, capture: true });
+  };
+  scr.addEventListener('touchmove', onMove, { passive: true, capture: true });
   const doFit = () => { try { fit.fit(); } catch {} };
   doFit();
   term.onData((d) => {

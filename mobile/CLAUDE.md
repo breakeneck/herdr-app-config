@@ -56,6 +56,8 @@ What matters here:
   their `root` split tree, agent statuses, desktop colors). `/attach?t=` runs `hc attach` in a pty per
   viewer. Auth: token in `~/.config/herdr-mobile/token` (cookie `hm`, or `?token=` once).
 - `lib/conf.js`: `~/.config/herdr-mobile/{workbench.json, secrets.json (0600), drafts.json}`.
+- `lib/cost.js` (Claude Code) and `lib/codexcost.js` (Codex): what a terminal's session has cost at API prices and
+  what you last asked it; shown first in the terminal screen's title (`$5 project · codex`).
 - `lib/ai.js`: models and prompts as wb-ai; `claude`/`codex` run through the interactive shell with the
   prompt on stdin, `local` = OpenAI-compatible URL.
 - `lib/tasks.js` (Jira, Trello), `lib/prs.js` (GitHub via `gh`, GitLab REST with token; create MR).
@@ -96,6 +98,12 @@ What matters here:
   with `hsplit`/`vsplit` and `.tcard`.
 - `gh` on the server is not logged in: GitHub PRs fail until `gh auth login` there.
 - `/api/folders` lists any folder on the server (the service is the person's own, token-protected).
+- A touch's later events fire on the element first touched, even after a redraw took it out of the page (Codex
+  repaints its rows on every scroll step): they then never reach `#xt`. The phone terminal's drag-to-scroll
+  therefore also listens on the touched element itself (`onMove` in `openTerm`).
+- A space's `folder` can point at a folder that is gone (a moved project): `/api/new` then starts in the project's path.
+- "Remove from list" on a project page hides it on the phone only (`~/.config/herdr-mobile/hidden.json`, paths);
+  the desktop's list and projects.json keep it. Add project with the same folder shows it again.
 - Static files are served `no-cache`: a public/ change needs no restart; server.js and lib/ do.
 
 ## Conventions

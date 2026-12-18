@@ -384,6 +384,7 @@ button.rootbtn{border-color:var(--root);color:var(--root);font-weight:600}
 
 /* A Claude session's spend ($22), after the name: quiet, like the desktop tabs. */
 .cost { margin-left: 6px; font-size: 0.85em; font-weight: 400; opacity: 0.6; white-space: nowrap; }
+.cost.first { margin: 0 6px 0 0; font-size: 1em; font-weight: 600; opacity: 0.85; }
 #xt{position:relative}
 #xt .xterm{-webkit-touch-callout:none}
 .selv{position:absolute;inset:0;z-index:20;background:var(--term-bg)}

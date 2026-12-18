@@ -11,6 +11,7 @@ const { StringDecoder } = require('string_decoder');
 const { WebSocketServer } = require('ws');
 const pty = require('node-pty');
 const { sessionCost } = require('./lib/cost');
+const { codexCost } = require('./lib/codexcost');
 
 const clients = new Set();
 const PORT = +process.env.PORT || 7681;
@@ -54,15 +55,19 @@ const worst = (a, b) => ((RANK[b] || 0) > (RANK[a] || 0) ? b : a);
 // events.subscribe turns a connection into a stream (it ignores further requests),
 // so one long-lived child streams events and a second one answers requests.
 let terminals = [], doc = null, refreshTimer = null;
-// Claude Code sessions: address -> { prompt, req, total } (lib/cost.js, spec ../specs/agent-costs.md).
+// Claude Code and Codex sessions: address -> { prompt, req, total } (lib/cost.js, spec ../specs/agent-costs.md;
+// lib/codexcost.js for Codex).
 const costs = new Map();
 function refreshCosts() {
   let changed = false;
+  const isCodex = (t) => (t.status && t.status.app) === 'codex' || ((t.foreground && t.foreground.argv) || []).some((a) => /(^|\/)codex$/.test(a));
+  const codexPids = terminals.filter(isCodex).map((t) => t.foreground && t.foreground.pid).filter(Boolean);
   for (const t of terminals) {
     const pid = t.foreground && t.foreground.pid;
     const claude = (t.status && t.status.app) === 'claude-code' || ((t.foreground && t.foreground.argv) || []).some((a) => /(^|\/)claude$/.test(a));
     let info = null;
     if (claude && pid) { try { info = sessionCost(pid); } catch {} }
+    else if (pid && isCodex(t)) { try { info = codexCost(pid, codexPids); } catch {} }
     const before = JSON.stringify(costs.get(t.address) || null);
     if (info) costs.set(t.address, info); else costs.delete(t.address);
     if (JSON.stringify(info) !== before) changed = true;
@@ -139,6 +144,13 @@ function updateSeen() {
 }
 
 // ---------- projects ----------
+// Projects taken off this list from the phone (/api/projects/remove): paths in hidden.json. The desktop's Remote
+// projects list is not changed, and it rewrites projects.json from that list, so the removal is kept here.
+// Adding the folder again (/api/projects/add) shows it again.
+const HIDDEN_FILE = path.join(CONF, 'hidden.json');
+let hidden = new Set();
+try { hidden = new Set(JSON.parse(fs.readFileSync(HIDDEN_FILE, 'utf8'))); } catch {}
+function saveHidden() { fs.writeFileSync(HIDDEN_FILE + '.tmp', JSON.stringify([...hidden], null, 2) + '\n'); fs.renameSync(HIDDEN_FILE + '.tmp', HIDDEN_FILE); }
 let projects = [];
 function loadProjects() {
   try {
@@ -148,7 +160,7 @@ function loadProjects() {
     for (const p of list) {
       if (p.machine && p.machine !== MACHINE) continue;
       let pa = String(p.path || '').replace(/^~(?=$|\/)/, HOME).replace(/\/+$/, '');
-      if (!pa || seen.has(pa)) continue;
+      if (!pa || seen.has(pa) || hidden.has(pa)) continue;
       seen.add(pa); out.push({ name: p.name || path.basename(pa), path: pa });
     }
     projects = out;
@@ -636,6 +648,8 @@ async function handleApi(req, res, url) {
     const st = stateObj.projects.find((x) => x.path === pr.path);
     let space = st && st.spaces[0], cwd = pr.path;
     if (space) { const sp = stateObj.spaces.find((s) => s.id === space); cwd = (sp && sp.folder) || cwd; }
+    // The space's folder may be gone (the project was moved): hc cannot start anything there, so the project's own.
+    try { if (!fs.statSync(cwd).isDirectory()) throw new Error(); } catch { cwd = pr.path; }
     const spaceId = space || 'sp' + rid(), tabId = 'tb' + rid();
     const args = ['run', '--bg', '--keep', '--no-parent', '--cwd', cwd, '--label', 'herdr.space=' + spaceId, '--label', 'herdr.tab=' + tabId, '--json'];
     // Like the desktop's launcher: the agent in the interactive shell, which stays open after it exits.
@@ -643,13 +657,14 @@ async function handleApi(req, res, url) {
     if (body.kind === 'fable' || body.kind === 'sonnet') args.push('--label', 'herdr.model=' + body.kind, '--', 'bash', '-ic', `claude --model ${body.kind}; exec bash -i`);
     else if (body.kind === 'claude') args.push('--', 'bash', '-ic', 'claude; exec bash -i');
     // sclaude: Claude Code as root (sudo asks for the password in the terminal), as the desktop's New-tab "Claude Code · root".
+    else if (body.kind === 'codex') args.push('--', 'bash', '-ic', 'codex; exec bash -i');
     else if (body.kind === 'sclaude') args.push('--label', 'herdr.root=1', '--', 'bash', '-ic', 'sclaude; exec bash -i');
     const r = await run(HC, args);
     if (!r.ok) return send(res, 500, { error: (r.stderr || r.stdout).trim() });
     let address = null; try { address = JSON.parse(r.stdout).address; } catch {}
     // The desktop app adopts labelled terminals into its document, but only while it runs: write the tab ourselves.
     if (address) {
-      try { await adopt(address, spaceId, tabId, cwd, body.kind === 'fable' ? 'Fable' : body.kind === 'sonnet' ? 'Sonnet' : body.kind === 'claude' ? 'Claude Code' : body.kind === 'sclaude' ? 'Claude Code · root' : '', pr.name); } // a new space is named after its project, as on the desktop
+      try { await adopt(address, spaceId, tabId, cwd, body.kind === 'fable' ? 'Fable' : body.kind === 'sonnet' ? 'Sonnet' : body.kind === 'claude' ? 'Claude Code' : body.kind === 'codex' ? 'Codex' : body.kind === 'sclaude' ? 'Claude Code · root' : '', pr.name); } // a new space is named after its project, as on the desktop
       catch (e) { console.error('adopt', e.message); }
     }
     return send(res, 200, { ok: true, address, newSpace: !space });
@@ -668,6 +683,7 @@ async function handleApi(req, res, url) {
   if (p === '/api/projects/add') {
     let dir = String(body.path || '').replace(/^~(?=$|\/)/, HOME).replace(/\/+$/, '') || '/';
     try { dir = fs.realpathSync(dir); if (!fs.statSync(dir).isDirectory()) throw new Error(); } catch { return send(res, 400, { error: 'Not a folder: ' + dir }); }
+    if (hidden.delete(dir)) saveHidden();
     let raw = { projects: [] };
     try { raw = JSON.parse(fs.readFileSync(PROJECTS_FILE, 'utf8')); if (Array.isArray(raw)) raw = { projects: raw }; } catch {}
     raw.projects = raw.projects || [];
@@ -678,6 +694,13 @@ async function handleApi(req, res, url) {
     }
     loadProjects();
     return send(res, 200, { ok: true, idx: projects.findIndex((x) => x.path === dir) });
+  }
+  if (p === '/api/projects/remove') {
+    // Off the phone's list only; its open spaces stay (they show under Other spaces) and nothing on disk changes.
+    const pr = projectByIdx(body.project); if (!pr || pr.path !== body.path) return send(res, 404, { error: 'no project' });
+    hidden.add(pr.path); saveHidden();
+    loadProjects();
+    return send(res, 200, { ok: true });
   }
   const wbRes = await workbenchPost(p, body);
   if (wbRes) return send(res, wbRes.code || (wbRes.error ? 500 : 200), wbRes);
