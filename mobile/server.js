@@ -385,6 +385,21 @@ const ai = require('./lib/ai');
 const asr = require('./lib/asr');
 const tasksApi = require('./lib/tasks').make(conf);
 const prsApi = require('./lib/prs').make(conf, ai, tasksApi);
+// Task attachments in memory (<= 256 MB, <= 30 min each); concurrent requests for one share a single download.
+const attCache = new Map(), attBusy = new Map();
+function attCached(repoKey, id) {
+  const k = `${repoKey}:${id}`, now = Date.now(), hit = attCache.get(k);
+  if (hit && now - hit.at < 30 * 60000) return Promise.resolve(hit);
+  attCache.delete(k);
+  if (!attBusy.has(k)) attBusy.set(k, tasksApi.attachment(repoKey, id).then((a) => {
+    const e = { type: a.type, buf: a.buf, at: Date.now() };
+    attCache.set(k, e);
+    let sum = 0; for (const v of attCache.values()) sum += v.buf.length;
+    for (const [kk, v] of attCache) { if (sum <= 256 * 1048576 || kk === k) break; attCache.delete(kk); sum -= v.buf.length; }
+    return e;
+  }).finally(() => attBusy.delete(k)));
+  return attBusy.get(k);
+}
 const repoCache = new Map(); // project path -> repo, for a minute
 async function repoFor(idx) {
   const pr = projectByIdx(idx); if (!pr) throw Object.assign(new Error('no project'), { code: 404 });
@@ -593,10 +608,19 @@ async function handleApi(req, res, url) {
     try { return send(res, 200, { text: await asr.transcribe(Buffer.concat(chunks), req.headers['content-type']) }); }
     catch (e) { return send(res, 502, { error: e.message }); }
   }
-  // A Jira attachment's bytes (images shown inline in a task): Jira needs the account's auth, the browser can't load it itself.
+  // A Jira attachment's bytes (images and videos shown inline in a task): Jira needs the account's auth, the browser can't load it itself.
+  // Kept in memory (a video's Range requests download it once) and served with Range support, which iOS <video> needs.
   if (req.method === 'GET' && p === '/api/task-att') {
-    try { const a = await tasksApi.attachment((await repoFor(url.searchParams.get('project'))).key, url.searchParams.get('id'));
-      res.writeHead(200, { 'content-type': a.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" }); return res.end(a.buf); }
+    try {
+      const a = await attCached((await repoFor(url.searchParams.get('project'))).key, url.searchParams.get('id')), total = a.buf.length;
+      const h = { 'content-type': a.type, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" };
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || '').trim());
+      if (!m || (m[1] === '' && m[2] === '')) { res.writeHead(200, { ...h, 'content-length': total }); return res.end(a.buf); }
+      let s, e;
+      if (m[1] === '') { s = Math.max(0, total - +m[2]); e = total - 1; } else { s = +m[1]; e = m[2] === '' ? total - 1 : Math.min(+m[2], total - 1); }
+      if (total === 0 || s >= total || s > e || (m[1] === '' && +m[2] === 0)) { res.writeHead(416, { ...h, 'content-range': `bytes */${total}` }); return res.end(); }
+      res.writeHead(206, { ...h, 'content-range': `bytes ${s}-${e}/${total}`, 'content-length': e - s + 1 }); return res.end(a.buf.subarray(s, e + 1));
+    }
     catch (e) { return send(res, 502, { error: e.message }); }
   }
   if (req.method === 'GET') { const g = await workbenchGet(p, url.searchParams); if (g) return send(res, g.code || (g.error ? 500 : 200), g); }

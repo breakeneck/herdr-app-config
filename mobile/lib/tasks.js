@@ -151,8 +151,8 @@ function make(conf) {
       meta: [['Status', (x.status || {}).name], ['Type', (x.issuetype || {}).name], ['Priority', (x.priority || {}).name], ['Assignee', (x.assignee || {}).displayName],
         ['Reporter', (x.reporter || {}).displayName], ['Estimate', estimateText(x, est)], ['Parent', x.parent ? `${x.parent.key} ${(x.parent.fields || {}).summary || ''}` : null],
         ['Labels', (x.labels || []).join(', ')], ['Updated', x.updated]].filter((m) => m[1]),
-      // Image attachments are shown inline; Jira serves them only with the account's auth, so through /api/task-att.
-      attachments: (x.attachment || []).map((a) => ({ id: String(a.id), name: a.filename, mime: a.mimeType || '', size: a.size || 0, image: /^image\//.test(a.mimeType || '') })),
+      // Image and video attachments are shown inline; Jira serves them only with the account's auth, so through /api/task-att.
+      attachments: (x.attachment || []).map((a) => ({ id: String(a.id), name: a.filename, mime: a.mimeType || '', size: a.size || 0, image: /^image\//.test(a.mimeType || ''), video: /^video\//.test(a.mimeType || '') || /\.(mp4|mov|m4v|webm)$/i.test(a.filename || '') })),
       body: adf(x.description), comments: ((x.comment || {}).comments || []).slice(-30).map((cm) => ({ author: (cm.author || {}).displayName, at: cm.created, body: adf(cm.body) })) };
   }
   // Moves an issue to a column: the transition that leads to one of the column's statuses.
@@ -167,9 +167,15 @@ function make(conf) {
   // An attachment's bytes (Jira redirects to its media store with a signed URL).
   async function jiraAttachment(acc, id) {
     const c = jiraCreds(acc);
-    const r = await fetch(`${c.base}/rest/api/3/attachment/content/${encodeURIComponent(id)}`, { headers: { Authorization: c.auth }, signal: AbortSignal.timeout(30000) });
+    const r = await fetch(`${c.base}/rest/api/3/attachment/content/${encodeURIComponent(id)}`, { headers: { Authorization: c.auth }, signal: AbortSignal.timeout(300000) });
     if (!r.ok) throw new Error(`Jira ${r.status}`);
-    return { type: r.headers.get('content-type') || 'application/octet-stream', buf: Buffer.from(await r.arrayBuffer()) };
+    let type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    // A generic type is replaced by the one the filename's extension (content-disposition) tells.
+    if (!type || /^(binary|application)\/octet-stream$/.test(type)) {
+      const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(r.headers.get('content-disposition') || ''), ext = m && /\.(\w+)$/.exec(decodeURIComponent(m[1]).trim());
+      type = (ext && { mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', webm: 'video/webm' }[ext[1].toLowerCase()]) || r.headers.get('content-type') || 'application/octet-stream';
+    }
+    return { type, buf: Buffer.from(await r.arrayBuffer()) };
   }
 
   // ---- Trello ----

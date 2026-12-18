@@ -42,28 +42,69 @@ function upsertJira(acc) {
   setShared(ACCOUNTS, { ...all, jira: list.some((a) => a.id === acc.id) ? list.map((a) => (a.id === acc.id ? acc : a)) : [...list, acc] });
 }
 
-// An image attachment, downloaded once into data/wb-tasks/att/ (Jira serves it only with the
-// account's auth, so the UI can't load the URL itself). fetch has no binary body: curl does it, the
-// auth header in a 0600 file next to it (not on the command line, where `ps` would show it).
-// Returns { file (relative to the app home, what image() takes), w, h } or null.
+// Attachments are downloaded once into data/wb-tasks/att/ (Jira serves them only with the account's
+// auth, so the UI can't load the URL itself). fetch has no binary body: curl does it, the auth
+// header in a 0600 file next to it (not on the command line, where `ps` would show it).
 const ATT = "data/wb-tasks/att";
-async function attachmentFile(a, auth) {
-  const ext = (a.filename.match(/\.(png|jpe?g|gif|webp|bmp|svg)$/i)?.[1] ?? "png").toLowerCase();
-  const rel = `${ATT}/${a.id}.${ext}`, abs = `${appHome()}/${rel}`;
-  const size = async () => {
-    const r = await exec("sips", ["-g", "pixelWidth", "-g", "pixelHeight", abs]).catch(() => null);
-    const w = Number(r?.stdout.match(/pixelWidth: (\d+)/)?.[1]), h = Number(r?.stdout.match(/pixelHeight: (\d+)/)?.[1]);
-    return { file: rel, w: w || 320, h: h || 200 };
-  };
-  if (await fs.exists(abs)) return size();
+const isVideo = (a) => /^video\//.test(a.mimeType ?? "") || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(a.filename ?? "");
+
+// Downloads a.content to `out` (true when curl succeeded and the file is there).
+async function curlTo(a, auth, out, secs) {
   await fs.mkdir(`${appHome()}/${ATT}`, { recursive: true });
   const hdr = `${appHome()}/${ATT}/.h-${a.id}`;
   await fs.writeFile(hdr, `Authorization: ${auth}\n`);
   try {
     await exec("chmod", ["600", hdr]);
-    const r = await exec("curl", ["-sfL", "--max-time", "30", "-H", `@${hdr}`, "-o", abs, a.content], { timeout: 35000 });
-    return r.code === 0 && (await fs.exists(abs)) ? size() : null;
+    const r = await exec("curl", ["-sfL", "--max-time", String(secs), "-H", `@${hdr}`, "-o", out, a.content], { timeout: (secs + 5) * 1000 });
+    return r.code === 0 && (await fs.exists(out));
   } finally { await fs.unlink(hdr).catch(() => {}); }
+}
+
+// Pixel size of an image file (path relative to the app home), or the given default.
+async function imageSize(rel, dw, dh) {
+  const r = await exec("sips", ["-g", "pixelWidth", "-g", "pixelHeight", `${appHome()}/${rel}`]).catch(() => null);
+  const w = Number(r?.stdout.match(/pixelWidth: (\d+)/)?.[1]), h = Number(r?.stdout.match(/pixelHeight: (\d+)/)?.[1]);
+  return { w: w || dw, h: h || dh };
+}
+
+// An image attachment: { file (relative to the app home, what image() takes), w, h } or null.
+async function attachmentFile(a, auth) {
+  const ext = (a.filename.match(/\.(png|jpe?g|gif|webp|bmp|svg)$/i)?.[1] ?? "png").toLowerCase();
+  const rel = `${ATT}/${a.id}.${ext}`, abs = `${appHome()}/${rel}`;
+  const size = async () => ({ file: rel, ...(await imageSize(rel, 320, 200)) });
+  if (await fs.exists(abs)) return size();
+  return (await curlTo(a, auth, abs, 30)) ? size() : null;
+}
+
+// A video attachment: the video downloaded, plus a poster frame of it.
+// Returns { file (poster, relative to the app home, or null), w, h, video (relative path) } or null.
+async function videoFile(a, auth) {
+  const ext = (a.filename.match(/\.(mp4|mov|m4v|webm|mkv|avi)$/i)?.[1] ?? "mp4").toLowerCase();
+  const dir = `${appHome()}/${ATT}`, video = `${ATT}/${a.id}.${ext}`, abs = `${appHome()}/${video}`;
+  if (!(await fs.exists(abs))) {
+    // Downloaded under .part and renamed, so an interrupted download is never taken for a whole file.
+    const part = `${abs}.part`;
+    const ok = await curlTo(a, auth, part, 300).catch(() => false);
+    if (ok) await exec("mv", ["-f", part, abs]).catch(() => null);
+    else await fs.unlink(part).catch(() => {});
+    if (!(await fs.exists(abs))) return null;
+  }
+  const jpg = `${ATT}/${a.id}.poster.jpg`, png = `${ATT}/${a.id}.poster.png`, home = appHome();
+  let poster = (await fs.exists(`${home}/${jpg}`)) ? jpg : (await fs.exists(`${home}/${png}`)) ? png : null;
+  // ffmpeg grabs a frame (second 1, else the first); without it, Quick Look's thumbnail.
+  for (const ss of poster ? [] : ["1", "0"]) {
+    await exec("ffmpeg", ["-y", "-loglevel", "error", "-ss", ss, "-i", abs, "-frames:v", "1", "-vf", "scale='min(1120,iw)':-2", `${home}/${jpg}`], { timeout: 60000 }).catch(() => null);
+    if (await fs.exists(`${home}/${jpg}`)) { poster = jpg; break; }
+  }
+  if (!poster) {
+    await exec("qlmanage", ["-t", "-s", "1120", "-o", dir, abs], { timeout: 60000 }).catch(() => null);
+    const made = `${abs}.png`;
+    if (await fs.exists(made)) {
+      await exec("mv", ["-f", made, `${home}/${png}`]).catch(() => null);
+      if (await fs.exists(`${home}/${png}`)) poster = png;
+    }
+  }
+  return { file: poster, video, ...(poster ? await imageSize(poster, 480, 270) : { w: 480, h: 270 }) };
 }
 
 // An account's email and auth header, or null (no token saved for it).
@@ -587,14 +628,21 @@ export default class Jira extends View {
         const rf = this.detail.renderedFields ?? {};
         this.media = mediaMap([rf.description, ...(rf.comment?.comments ?? []).map((c) => c.body)].join("\n"));
         this.detail.estimate = estimateText(this.detail.fields, est);
-        this.attFiles = {};
+        // A reply for another issue (opened meanwhile) is dropped.
+        const key = this.detailKey, files = this.attFiles = {};
         cx.notify();
-        // Images show in the panel once downloaded; the rest open in Jira.
-        for (const a of this.detail.fields.attachment ?? [])
-          if (/^image\//.test(a.mimeType ?? "")) {
-            this.attFiles[a.id] = await attachmentFile(a, creds.auth).catch(() => null);
-            cx.notify();
-          }
+        // Images and videos (poster + local file) show in the panel once downloaded; the rest open in Jira.
+        const atts = this.detail.fields.attachment ?? [];
+        for (const a of atts.filter((x) => /^image\//.test(x.mimeType ?? ""))) {
+          if (this.detailKey !== key) return;
+          files[a.id] = await attachmentFile(a, creds.auth).catch(() => null);
+          cx.notify();
+        }
+        for (const a of atts.filter((x) => isVideo(x) && !/^image\//.test(x.mimeType ?? ""))) {
+          if (this.detailKey !== key) return;
+          files[a.id] = a.size > 300 * 1048576 ? null : await videoFile(a, creds.auth).catch(() => null);
+          cx.notify();
+        }
         return;
       } catch (e) { this.detailError = String(e.message ?? e); }
       cx.notify();
@@ -625,13 +673,22 @@ export default class Jira extends View {
       if (a) { inline.add(a.id); return attView(a, `${id}-${i}`); }
       return div().text_size(12).text_color(t.dim).child(`📎 ${b.media.alt || "attachment"} (open in Jira to see it)`);
     }));
+    // An image or a video (poster with a play badge; a click plays the downloaded file) and its name line.
     const attView = (a, at = "list", compact = false) => {
-      const img = !compact && /^image\//.test(a.mimeType ?? ""), file = files[a.id];
-      const openIt = () => exec("open", [file ? `${appHome()}/${file.file}` : a.content]);
-      const k = file ? Math.min(1, 560 / file.w, 420 / file.h) : 1;
+      const img = !compact && /^image\//.test(a.mimeType ?? ""), vid = !compact && !img && isVideo(a), file = files[a.id];
+      const openIt = () => exec("open", [file?.video ? `${appHome()}/${file.video}` : file?.file ? `${appHome()}/${file.file}` : a.content]);
+      const k = file?.file ? Math.min(1, 560 / file.w, 420 / file.h) : 1;
+      const badge = (w, h) => div().absolute().left(Math.round(w / 2 - 22)).top(Math.round(h / 2 - 22)).size(44).rounded(22).bg("#000000aa")
+        .flex().items_center().justify_center().text_size(18).text_color("#ffffff").child("▶");
+      const loading = (text, w) => div().h(60).w(w).rounded(6).bg(t.raised).flex().items_center().justify_center().text_size(11).text_color(t.dim).child(text);
+      const pw = file?.file ? Math.round(file.w * k) : 240, ph = file?.file ? Math.round(file.h * k) : 135;
       return v_flex().id(`att-${at}-${a.id}`).gap(4).cursor_pointer().on_click(openIt)
         .when(img && Boolean(file), (e) => e.child(image(file.file).w(Math.round(file.w * k)).h(Math.round(file.h * k)).flex_none().rounded(6).border_1().border_color(t.border)))
-        .when(img && !(a.id in files), (e) => e.child(div().h(60).w(120).rounded(6).bg(t.raised).flex().items_center().justify_center().text_size(11).text_color(t.dim).child("Loading…")))
+        .when(img && !(a.id in files), (e) => e.child(loading("Loading…", 120)))
+        .when(vid && !(a.id in files), (e) => e.child(loading("Loading video…", 160)))
+        .when(vid && Boolean(file?.file), (e) => e.child(div().relative().w(pw).h(ph).flex_none()
+          .child(image(file.file).w(pw).h(ph).flex_none().rounded(6).border_1().border_color(t.border)).child(badge(pw, ph))))
+        .when(vid && Boolean(file) && !file.file, (e) => e.child(div().relative().w(240).h(135).flex_none().rounded(6).bg(t.raised).child(badge(240, 135))))
         .child(h_flex().gap(6).text_size(12).hover((s) => s.text_color(t.accent))
           .child(div().truncate().child(`📎 ${a.filename}`)).child(div().text_color(t.dim).child(kb(a.size ?? 0))));
     };

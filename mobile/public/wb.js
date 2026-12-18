@@ -163,11 +163,13 @@ function metaHtml(meta) { return `<div class="meta2">${meta.map(([k, v]) => `<di
 function commentsHtml(cs) {
   return cs.length ? `<div class="sec" style="padding-left:0">Comments · ${cs.length}</div>` + cs.map((c) => `<div class="cmt"><div class="cmeta"><b>${esc(c.author || '')}</b> ${esc(c.extra || '')} <span>${esc(ago(c.at))}</span></div>${md(c.body)}</div>`).join('') : '';
 }
-// Jira attachments: images inline (through the server, which has the auth), other files listed.
+// Jira attachments: images and videos inline (through the server, which has the auth), other files listed.
 function attachmentsHtml(list) {
   if (!list.length) return '';
   const src = (a) => `/api/task-att?project=${view.id}&id=${encodeURIComponent(a.id)}`;
-  return `<div class="sec" style="padding-left:0">Attachments · ${list.length}</div><div class="atts">` + list.map((a) => a.image
+  return `<div class="sec" style="padding-left:0">Attachments · ${list.length}</div><div class="atts">` + list.map((a) => a.video
+    ? `<video class="attvid" controls playsinline preload="metadata" src="${esc(src(a))}"></video><a class="attfile" href="${esc(src(a))}" target="_blank" rel="noopener">📎 ${esc(a.name)}</a>`
+    : a.image
     ? `<a href="${esc(src(a))}" target="_blank" rel="noopener"><img class="attimg" src="${esc(src(a))}" alt="${esc(a.name)}" loading="lazy"></a>`
     : `<a class="attfile" href="${esc(src(a))}" target="_blank" rel="noopener">📎 ${esc(a.name)}</a>`).join('') + '</div>';
 }
