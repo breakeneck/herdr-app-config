@@ -249,13 +249,25 @@ function adfBlocks(doc) {
   return out;
 }
 // Media ids → attachment ids. The document names a file by its media-services id, the attachments list by a
-// number; Jira's own HTML rendering of the same text carries both on one tag.
-function mediaMap(html) {
+// number. Jira's own HTML rendering of the same text has the attachments' numbers, in the order the text has
+// its media: when there are as many of them as media nodes, they pair by position (a name can't be trusted: the
+// node keeps the name the file was pasted with, the attachment the one it was given since). pairs: [doc, html].
+function mediaMap(pairs) {
   const map = {};
-  for (const tag of String(html ?? "").match(/<[^>]*data-media-services-id="[^"]+"[^>]*>/g) ?? []) {
-    const id = /data-media-services-id="([^"]+)"/.exec(tag)[1];
-    const att = /attachment\/(?:thumbnail|content)\/(\d+)/.exec(tag)?.[1], name = /data-attachment-name="([^"]*)"/.exec(tag)?.[1];
-    map[id] = { att, name: name?.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">") };
+  for (const [doc, html] of pairs) {
+    const nodes = doc ? mediaIn(doc) : [], text = String(html ?? "");
+    for (const tags of ["img|object|a", "img|object"]) {
+      const ids = [...text.matchAll(new RegExp(`<(?:${tags})\\b[^>]*?attachment\\/(?:thumbnail|content)\\/(\\d+)`, "g"))].map((m) => m[1]);
+      if (!nodes.length || ids.length !== nodes.length) continue;
+      nodes.forEach((n, i) => { if (n.id) map[n.id] = { att: ids[i] }; });
+      break;
+    }
+    // Older renderings carry both ids on one tag.
+    for (const tag of text.match(/<[^>]*data-media-services-id="[^"]+"[^>]*>/g) ?? []) {
+      const id = /data-media-services-id="([^"]+)"/.exec(tag)[1];
+      const att = /attachment\/(?:thumbnail|content)\/(\d+)/.exec(tag)?.[1], name = /data-attachment-name="([^"]*)"/.exec(tag)?.[1];
+      map[id] = { att, name: name?.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">") };
+    }
   }
   return map;
 }
@@ -626,7 +638,9 @@ export default class Jira extends View {
         const f = "summary,status,issuetype,priority,assignee,reporter,labels,description,comment,attachment,created,updated,parent,project" + (est ? `,${est}` : "");
         this.detail = await jira(base, creds.auth, `/rest/api/3/issue/${encodeURIComponent(this.detailKey)}?fields=${f}&expand=renderedFields`);
         const rf = this.detail.renderedFields ?? {};
-        this.media = mediaMap([rf.description, ...(rf.comment?.comments ?? []).map((c) => c.body)].join("\n"));
+        const rc = Object.fromEntries((rf.comment?.comments ?? []).map((c) => [c.id, c.body]));
+        this.media = mediaMap([[this.detail.fields.description, rf.description],
+          ...(this.detail.fields.comment?.comments ?? []).map((c) => [c.body, rc[c.id]])]);
         this.detail.estimate = estimateText(this.detail.fields, est);
         // A reply for another issue (opened meanwhile) is dropped.
         const key = this.detailKey, files = this.attFiles = {};
