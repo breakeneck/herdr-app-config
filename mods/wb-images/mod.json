@@ -1,0 +1,2 @@
+{ "place": "none", "title": "Save image as", "overlay": { "kind": "dialog", "width": 796, "height": 600 },
+  "palette": [{ "title": "Save image as…", "command": "mod.open", "args": { "name": "wb-images" }, "words": "claude picture screenshot download" }] }

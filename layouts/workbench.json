@@ -225,6 +225,7 @@
     "width": 1,
     "color": "border"
   },
+  "terminal_menu": "wb-menu",
   "titlebar": "none",
   "traffic_lights": [
     12,
